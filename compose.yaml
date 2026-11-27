@@ -1,0 +1,7 @@
+services:
+  workspace:
+    image: debian:trixie
+    volumes:
+      - .:/workspaces/bitburner-remote-api-tool:cached
+      - ~/.agents:/home/vscode/.agents
+      - ~/.claude:/home/vscode/.claude
