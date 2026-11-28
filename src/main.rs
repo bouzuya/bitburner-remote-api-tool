@@ -1,11 +1,14 @@
 mod api_client;
 
+use std::collections::BTreeMap;
+
 use self::api_client::Api as _;
 use self::api_client::ApiClient;
 use self::api_client::CalculateRam;
 use self::api_client::DeleteFile;
 use self::api_client::GetAllFileMetadata;
 use self::api_client::GetAllFiles;
+use self::api_client::GetAllFilesResult;
 use self::api_client::GetAllServers;
 use self::api_client::GetDefinitionFile;
 use self::api_client::GetFile;
@@ -14,148 +17,407 @@ use self::api_client::GetFileNames;
 use self::api_client::GetSaveFile;
 use self::api_client::PushFile;
 
-async fn handler(
-    ws: ::axum::extract::ws::WebSocketUpgrade,
-) -> ::axum::response::Response<::axum::body::Body> {
-    ws.on_upgrade(handle_socket)
+#[derive(Clone)]
+struct AppState {
+    rx: std::sync::Arc<
+        ::tokio::sync::Mutex<
+            ::tokio::sync::mpsc::Receiver<Result<::notify::Event, ::notify::Error>>,
+        >,
+    >,
 }
 
-async fn handle_socket(socket: ::axum::extract::ws::WebSocket) {
+async fn handler(
+    ws: ::axum::extract::ws::WebSocketUpgrade,
+    ::axum::extract::State(state): ::axum::extract::State<AppState>,
+) -> ::axum::response::Response<::axum::body::Body> {
+    ws.on_upgrade(|socket| handle_socket(socket, state))
+}
+
+async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) {
+    // bbb server --dir . --port 37601
+    // bbb download --port 37601 (remote (bitburner) -> local)
+    // bbb upload   --port 37601 (local -> remote (bitburner))
     let mut client = ApiClient::new(socket);
 
-    match client.call(GetAllServers).await {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("GetAllServers result: {:#?}", x);
-        }
-    }
-
-    match client
+    let GetAllFilesResult(files) = client
         .call(GetAllFiles {
             server: "home".to_string(),
         })
         .await
-    {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("GetAllFiles result: {:#?}", x);
+        // FIXME: unwrap
+        .unwrap();
+
+    let current_remote_files = files
+        .into_iter()
+        .map(|it| (it.filename, it.content))
+        .collect::<BTreeMap<String, String>>();
+
+    let mut current_local_files = read_dir_recursive("bbb")
+        // FIXME: unwrap
+        .unwrap()
+        .into_iter()
+        .collect::<BTreeMap<String, String>>();
+
+    for (local_filename, local_content) in &current_local_files {
+        match current_remote_files.get(local_filename) {
+            None => println!("{:?} (remote none)", local_filename),
+            Some(remote_content) => {
+                if local_content != remote_content {
+                    println!("{:?} (local != remote)", local_filename);
+                }
+            }
+        }
+    }
+    for (remote_filename, _) in &current_remote_files {
+        match current_local_files.get(remote_filename) {
+            None => println!("(local none) {:?}", remote_filename),
+            Some(_) => {
+                // do nothing
+            }
         }
     }
 
-    match client
-        .call(GetAllFileMetadata {
-            server: "home".to_string(),
-        })
-        .await
-    {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("GetAllFileMetadata result: {:#?}", x);
-        }
-    }
+    // download
+    // for (remote_filename, remote_content) in &current_remote_files {
+    //     let path = std::path::PathBuf::from("bbb")
+    //         .canonicalize()
+    //         .expect("FIXME")
+    //         .join(remote_filename);
+    //     let dir = path.parent().expect("FIXME");
+    //     std::fs::create_dir_all(dir).expect("FIXME");
+    //     std::fs::write(path, remote_content).unwrap();
+    //     current_local_files.insert(remote_filename.clone(), remote_content.clone());
+    // }
 
-    match client.call(GetSaveFile).await {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("GetSaveFile result: {:#?}", x);
-        }
-    }
+    let mut rx = state.rx.lock().await;
+    while let Some(event_result) = rx.recv().await {
+        let event = event_result.unwrap();
+        match event.kind {
+            ::notify::EventKind::Any
+            | ::notify::EventKind::Access(_)
+            | ::notify::EventKind::Other => {
+                // do nothing
+            }
+            ::notify::EventKind::Create(create_kind) => match create_kind {
+                ::notify::event::CreateKind::Any
+                | ::notify::event::CreateKind::Folder
+                | ::notify::event::CreateKind::Other => {
+                    // do nothing
+                }
+                ::notify::event::CreateKind::File => {
+                    for path in &event.paths {
+                        println!("{:?}", path);
+                        if !path.extension().is_some_and(|it| it == "ts") {
+                            println!("{:?} skipped", path);
+                            continue;
+                        }
+                        let dir = std::path::PathBuf::from("bbb");
+                        match path
+                            .strip_prefix(&dir)
+                            .expect("entry path starts with base_path")
+                            .to_str()
+                        {
+                            None => {}
+                            Some(filename) => {
+                                println!("{:?} (local created)", filename);
+                                let content = std::fs::read_to_string(path).unwrap();
+                                current_local_files.insert(filename.to_string(), content.clone());
 
-    match client.call(GetDefinitionFile).await {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("GetDefinitionFile result: {:#?}", x);
-        }
-    }
-
-    match client
-        .call(GetFileNames {
-            server: "home".to_string(),
-        })
-        .await
-    {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("GetFileNames result: {:#?}", x);
-        }
-    }
-
-    match client
-        .call(PushFile {
-            server: "home".to_string(),
-            filename: "xxx.js".to_string(),
-            content: "console.log('Hello, world!');".to_string(),
-        })
-        .await
-    {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("PushFile result: {:#?}", x);
-        }
-    }
-
-    match client
-        .call(GetFile {
-            server: "home".to_string(),
-            filename: "xxx.js".to_string(),
-        })
-        .await
-    {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("GetFile result: {:#?}", x);
-        }
-    }
-
-    match client
-        .call(GetFileMetadata {
-            server: "home".to_string(),
-            filename: "xxx.js".to_string(),
-        })
-        .await
-    {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("GetFileMetadata result: {:#?}", x);
-        }
-    }
-
-    match client
-        .call(CalculateRam {
-            server: "home".to_string(),
-            filename: "xxx.js".to_string(),
-        })
-        .await
-    {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("CalculateRam result: {:#?}", x);
-        }
-    }
-
-    match client
-        .call(DeleteFile {
-            server: "home".to_string(),
-            filename: "xxx.js".to_string(),
-        })
-        .await
-    {
-        Err(e) => println!("Error {:?}", e),
-        Ok(x) => {
-            println!("DeleteFile result: {:#?}", x);
+                                match client
+                                    .call(PushFile {
+                                        filename: filename.to_string(),
+                                        content,
+                                        server: "home".to_string(),
+                                    })
+                                    .await
+                                {
+                                    Ok(_) => {
+                                        println!("{:?} (remote pushed)", filename);
+                                    }
+                                    Err(e) => eprintln!("Failed to push file: {}", e),
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            ::notify::EventKind::Modify(modify_kind) => match modify_kind {
+                ::notify::event::ModifyKind::Any | ::notify::event::ModifyKind::Other => {
+                    // do nothing
+                }
+                ::notify::event::ModifyKind::Data(_)
+                | ::notify::event::ModifyKind::Metadata(_)
+                | ::notify::event::ModifyKind::Name(_) => {
+                    // TODO:
+                }
+            },
+            ::notify::EventKind::Remove(remove_kind) => match remove_kind {
+                ::notify::event::RemoveKind::Any
+                | ::notify::event::RemoveKind::Folder
+                | ::notify::event::RemoveKind::Other => {
+                    // do nothing
+                }
+                ::notify::event::RemoveKind::File => {
+                    for path in &event.paths {
+                        if !path.extension().is_some_and(|it| it == "ts") {
+                            println!("{:?} skipped", path);
+                            continue;
+                        }
+                        let dir = std::path::PathBuf::from("bbb");
+                        match path
+                            .strip_prefix(&dir)
+                            .expect("entry path starts with base_path")
+                            .to_str()
+                        {
+                            None => {}
+                            Some(filename) => {
+                                println!("{:?} (local removed)", filename);
+                                current_local_files.remove(filename);
+                                match client
+                                    .call(DeleteFile {
+                                        filename: filename.to_string(),
+                                        server: "home".to_string(),
+                                    })
+                                    .await
+                                {
+                                    Ok(_) => {
+                                        println!("{:?} (remote deleted)", filename);
+                                    }
+                                    Err(e) => println!("Error deleting file: {:?}", e),
+                                }
+                            }
+                        }
+                    }
+                }
+            },
         }
     }
 }
 
-fn router() -> ::axum::Router {
+// async fn handle_socket(socket: ::axum::extract::ws::WebSocket) {
+//     let mut client = ApiClient::new(socket);
+
+//     match client.call(GetAllServers).await {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("GetAllServers result: {:#?}", x);
+//         }
+//     }
+
+//     match client
+//         .call(GetAllFiles {
+//             server: "home".to_string(),
+//         })
+//         .await
+//     {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("GetAllFiles result: {:#?}", x);
+//         }
+//     }
+
+//     match client
+//         .call(GetAllFileMetadata {
+//             server: "home".to_string(),
+//         })
+//         .await
+//     {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("GetAllFileMetadata result: {:#?}", x);
+//         }
+//     }
+
+//     match client.call(GetSaveFile).await {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("GetSaveFile result: {:#?}", x);
+//         }
+//     }
+
+//     match client.call(GetDefinitionFile).await {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("GetDefinitionFile result: {:#?}", x);
+//         }
+//     }
+
+//     match client
+//         .call(GetFileNames {
+//             server: "home".to_string(),
+//         })
+//         .await
+//     {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("GetFileNames result: {:#?}", x);
+//         }
+//     }
+
+//     match client
+//         .call(PushFile {
+//             server: "home".to_string(),
+//             filename: "xxx.js".to_string(),
+//             content: "console.log('Hello, world!');".to_string(),
+//         })
+//         .await
+//     {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("PushFile result: {:#?}", x);
+//         }
+//     }
+
+//     match client
+//         .call(GetFile {
+//             server: "home".to_string(),
+//             filename: "xxx.js".to_string(),
+//         })
+//         .await
+//     {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("GetFile result: {:#?}", x);
+//         }
+//     }
+
+//     match client
+//         .call(GetFileMetadata {
+//             server: "home".to_string(),
+//             filename: "xxx.js".to_string(),
+//         })
+//         .await
+//     {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("GetFileMetadata result: {:#?}", x);
+//         }
+//     }
+
+//     match client
+//         .call(CalculateRam {
+//             server: "home".to_string(),
+//             filename: "xxx.js".to_string(),
+//         })
+//         .await
+//     {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("CalculateRam result: {:#?}", x);
+//         }
+//     }
+
+//     match client
+//         .call(DeleteFile {
+//             server: "home".to_string(),
+//             filename: "xxx.js".to_string(),
+//         })
+//         .await
+//     {
+//         Err(e) => println!("Error {:?}", e),
+//         Ok(x) => {
+//             println!("DeleteFile result: {:#?}", x);
+//         }
+//     }
+// }
+
+fn router() -> ::axum::Router<AppState> {
     ::axum::Router::new().route("/", ::axum::routing::any(handler))
 }
 
 #[::tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let router = router();
+    use notify::Watcher as _;
+
+    let (tx, rx) = ::tokio::sync::mpsc::channel::<Result<::notify::Event, ::notify::Error>>(256);
+
+    let mut watcher = notify::recommended_watcher(move |res| {
+        let _ = tx.blocking_send(res);
+    })?;
+    watcher.watch(
+        std::path::Path::new("bbb"),
+        ::notify::RecursiveMode::Recursive,
+    )?;
+
+    let router = router().with_state(AppState {
+        rx: std::sync::Arc::new(::tokio::sync::Mutex::new(rx)),
+    });
     let addr = "0.0.0.0:3000";
     let listener = ::tokio::net::TcpListener::bind(addr).await?;
     ::axum::serve(listener, router).await?;
     Ok(())
+}
+
+fn read_dir_recursive<P: AsRef<std::path::Path>>(
+    path: P,
+) -> std::io::Result<Vec<(String, String)>> {
+    fn f(
+        base_path: &std::path::Path,
+        path: &std::path::Path,
+        entries: &mut Vec<(String, String)>,
+    ) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                f(base_path, &entry.path(), entries)?;
+            } else if file_type.is_file() {
+                match entry
+                    .path()
+                    .strip_prefix(base_path)
+                    .expect("entry path starts with base_path")
+                    .to_str()
+                {
+                    None => continue,
+                    Some(entry_path) => {
+                        match std::fs::read_to_string(entry.path()) {
+                            Ok(content) => {
+                                entries.push((entry_path.to_string(), content));
+                            }
+                            Err(_) => {
+                                // skip this file if it cannot be read
+                            }
+                        }
+                    }
+                }
+            } else {
+                // do nothing
+            }
+        }
+        Ok(())
+    }
+
+    let mut entries = Vec::new();
+    let path = path.as_ref();
+    let path = path.canonicalize()?;
+    f(&path, &path, &mut entries)?;
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_read_dir_recursive() -> std::io::Result<()> {
+        let temp_dir = ::tempfile::tempdir()?;
+        std::fs::create_dir_all(temp_dir.path().join("bbb"))?;
+        std::fs::write(temp_dir.path().join("bbb").join("file1.txt"), "content1")?;
+        std::fs::write(temp_dir.path().join("bbb").join("file2.txt"), "content2")?;
+        let files = read_dir_recursive(temp_dir.path().join("bbb"))?;
+        assert_eq!(
+            files,
+            vec![
+                ("file1.txt".to_string(), "content1".to_string()),
+                ("file2.txt".to_string(), "content2".to_string())
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_app_state() {
+        fn asset_impls<T: Clone + Send + Sync>() {}
+        asset_impls::<AppState>();
+    }
 }

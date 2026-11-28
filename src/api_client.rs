@@ -1,5 +1,3 @@
-use serde_json::ser;
-
 #[derive(Clone, Debug, ::serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(tag = "method", content = "params")]
@@ -447,7 +445,7 @@ impl ApiClient {
 
 #[derive(Debug, ::thiserror::Error)]
 enum SendError {
-    #[error("deserialize")]
+    #[error("deserialize {0:?}")]
     Deserialize(::serde_json::Error),
     #[error("deserialize result")]
     DeserializeResult(::serde_json::Error),
@@ -490,24 +488,4 @@ mod tests {
         assert_eq!(::serde_json::from_str::<Id>("1")?, Id(1));
         Ok(())
     }
-
-    // #[test]
-    // fn test_() -> anyhow::Result<()> {
-    //     let mut manager = JsonRpcManager {
-    //         next_id: 1,
-    //         pending_requests: std::collections::HashMap::new(),
-    //     };
-    //     let method = Method::GetAllServers;
-    //     let id = manager.next_id;
-    //     manager.next_id += 1;
-    //     manager.pending_requests.insert(Id(id), method);
-    //     let message = JsonRpcRequest {
-    //         jsonrpc: "2.0".to_owned(),
-    //         id,
-    //         method_and_params: method,
-    //     };
-    //     let message = ::serde_json::to_string(&message)?;
-    //     assert_eq!(message, "");
-    //     Ok(())
-    // }
 }
