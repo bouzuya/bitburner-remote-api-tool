@@ -145,9 +145,43 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 ::notify::event::ModifyKind::Any | ::notify::event::ModifyKind::Other => {
                     // do nothing
                 }
-                ::notify::event::ModifyKind::Data(_)
-                | ::notify::event::ModifyKind::Metadata(_)
-                | ::notify::event::ModifyKind::Name(_) => {
+                ::notify::event::ModifyKind::Data(_) => {
+                    for path in &event.paths {
+                        if !path.extension().is_some_and(|it| it == "ts") {
+                            println!("{:?} skipped", path);
+                            continue;
+                        }
+
+                        let dir = std::path::PathBuf::from("bbb");
+                        match path
+                            .strip_prefix(&dir)
+                            .expect("entry path starts with base_path")
+                            .to_str()
+                        {
+                            None => {}
+                            Some(filename) => {
+                                println!("{:?} (local updated)", filename);
+                                let content = std::fs::read_to_string(path).unwrap();
+                                current_local_files.insert(filename.to_string(), content.clone());
+
+                                match client
+                                    .call(PushFile {
+                                        filename: filename.to_string(),
+                                        content,
+                                        server: "home".to_string(),
+                                    })
+                                    .await
+                                {
+                                    Ok(_) => {
+                                        println!("{:?} (remote pushed)", filename);
+                                    }
+                                    Err(e) => eprintln!("Failed to push file: {}", e),
+                                }
+                            }
+                        }
+                    }
+                }
+                ::notify::event::ModifyKind::Metadata(_) | ::notify::event::ModifyKind::Name(_) => {
                     // TODO:
                 }
             },
