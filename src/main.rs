@@ -92,6 +92,11 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     let mut rx = state.rx.lock().await;
     while let Some(event_result) = rx.recv().await {
         let event = event_result.unwrap();
+        enum Op {
+            Delete(String),
+            Push(String, String),
+        }
+        let mut ops = vec![];
         match event.kind {
             ::notify::EventKind::Any
             | ::notify::EventKind::Access(_)
@@ -106,7 +111,6 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 }
                 ::notify::event::CreateKind::File => {
                     for path in &event.paths {
-                        println!("{:?}", path);
                         if !path.extension().is_some_and(|it| it == "ts") {
                             println!("{:?} skipped", path);
                             continue;
@@ -119,23 +123,8 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                         {
                             None => {}
                             Some(filename) => {
-                                println!("{:?} (local created)", filename);
                                 let content = std::fs::read_to_string(path).unwrap();
-                                current_local_files.insert(filename.to_string(), content.clone());
-
-                                match client
-                                    .call(PushFile {
-                                        filename: filename.to_string(),
-                                        content,
-                                        server: "home".to_string(),
-                                    })
-                                    .await
-                                {
-                                    Ok(_) => {
-                                        println!("{:?} (remote pushed)", filename);
-                                    }
-                                    Err(e) => eprintln!("Failed to push file: {}", e),
-                                }
+                                ops.push(Op::Push(filename.to_string(), content));
                             }
                         }
                     }
@@ -160,30 +149,62 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                         {
                             None => {}
                             Some(filename) => {
-                                println!("{:?} (local updated)", filename);
                                 let content = std::fs::read_to_string(path).unwrap();
-                                current_local_files.insert(filename.to_string(), content.clone());
-
-                                match client
-                                    .call(PushFile {
-                                        filename: filename.to_string(),
-                                        content,
-                                        server: "home".to_string(),
-                                    })
-                                    .await
-                                {
-                                    Ok(_) => {
-                                        println!("{:?} (remote pushed)", filename);
-                                    }
-                                    Err(e) => eprintln!("Failed to push file: {}", e),
-                                }
+                                ops.push(Op::Push(filename.to_string(), content));
                             }
                         }
                     }
                 }
-                ::notify::event::ModifyKind::Metadata(_) | ::notify::event::ModifyKind::Name(_) => {
-                    // TODO:
+                ::notify::event::ModifyKind::Metadata(_) => {
+                    // TODO
                 }
+                ::notify::event::ModifyKind::Name(rename_mode) => match rename_mode {
+                    ::notify::event::RenameMode::To => {
+                        for path in &event.paths {
+                            if !path.extension().is_some_and(|it| it == "ts") {
+                                println!("{:?} skipped", path);
+                                continue;
+                            }
+
+                            let dir = std::path::PathBuf::from("bbb");
+                            match path
+                                .strip_prefix(&dir)
+                                .expect("entry path starts with base_path")
+                                .to_str()
+                            {
+                                None => {}
+                                Some(filename) => {
+                                    let content = std::fs::read_to_string(path).unwrap();
+                                    ops.push(Op::Push(filename.to_string(), content));
+                                }
+                            }
+                        }
+                    }
+                    ::notify::event::RenameMode::From => {
+                        for path in &event.paths {
+                            if !path.extension().is_some_and(|it| it == "ts") {
+                                println!("{:?} skipped", path);
+                                continue;
+                            }
+                            let dir = std::path::PathBuf::from("bbb");
+                            match path
+                                .strip_prefix(&dir)
+                                .expect("entry path starts with base_path")
+                                .to_str()
+                            {
+                                None => {}
+                                Some(filename) => {
+                                    ops.push(Op::Delete(filename.to_string()));
+                                }
+                            }
+                        }
+                    }
+                    ::notify::event::RenameMode::Any
+                    | ::notify::event::RenameMode::Both
+                    | ::notify::event::RenameMode::Other => {
+                        // do nothing
+                    }
+                },
             },
             ::notify::EventKind::Remove(remove_kind) => match remove_kind {
                 ::notify::event::RemoveKind::Any
@@ -205,25 +226,48 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                         {
                             None => {}
                             Some(filename) => {
-                                println!("{:?} (local removed)", filename);
-                                current_local_files.remove(filename);
-                                match client
-                                    .call(DeleteFile {
-                                        filename: filename.to_string(),
-                                        server: "home".to_string(),
-                                    })
-                                    .await
-                                {
-                                    Ok(_) => {
-                                        println!("{:?} (remote deleted)", filename);
-                                    }
-                                    Err(e) => println!("Error deleting file: {:?}", e),
-                                }
+                                ops.push(Op::Delete(filename.to_string()));
                             }
                         }
                     }
                 }
             },
+        }
+
+        for op in ops {
+            match op {
+                Op::Delete(filename) => {
+                    current_local_files.remove(&filename);
+                    match client
+                        .call(DeleteFile {
+                            filename: filename.clone(),
+                            server: "home".to_string(),
+                        })
+                        .await
+                    {
+                        Ok(_) => {
+                            println!("{:?} (remote deleted)", filename);
+                        }
+                        Err(e) => println!("Error deleting file: {:?}", e),
+                    }
+                }
+                Op::Push(filename, content) => {
+                    current_local_files.insert(filename.clone(), content.clone());
+                    match client
+                        .call(PushFile {
+                            filename: filename.clone(),
+                            content,
+                            server: "home".to_string(),
+                        })
+                        .await
+                    {
+                        Ok(_) => {
+                            println!("{:?} (remote pushed)", filename);
+                        }
+                        Err(e) => eprintln!("Failed to push file: {}", e),
+                    }
+                }
+            }
         }
     }
 }
@@ -361,11 +405,11 @@ fn router() -> ::axum::Router<AppState> {
 
 #[::tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use notify::Watcher as _;
+    use ::notify::Watcher as _;
 
     let (tx, rx) = ::tokio::sync::mpsc::channel::<Result<::notify::Event, ::notify::Error>>(256);
 
-    let mut watcher = notify::recommended_watcher(move |res| {
+    let mut watcher = ::notify::recommended_watcher(move |res| {
         let _ = tx.blocking_send(res);
     })?;
     watcher.watch(
