@@ -19,11 +19,7 @@ use self::api_client::PushFile;
 
 #[derive(Clone)]
 struct AppState {
-    rx: std::sync::Arc<
-        ::tokio::sync::Mutex<
-            ::tokio::sync::mpsc::Receiver<Result<::notify::Event, ::notify::Error>>,
-        >,
-    >,
+    tx: ::tokio::sync::broadcast::Sender<::notify::Event>,
 }
 
 async fn handler(
@@ -37,6 +33,9 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     // bbb server --dir . --port 37601
     // bbb download --port 37601 (remote (bitburner) -> local)
     // bbb upload   --port 37601 (local -> remote (bitburner))
+
+    // Subscribe before the initial sync so that changes made during it are not missed.
+    let mut rx = state.tx.subscribe();
     let mut client = ApiClient::new(socket);
 
     let GetAllFilesResult(files) = client
@@ -89,9 +88,33 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     //     current_local_files.insert(remote_filename.clone(), remote_content.clone());
     // }
 
-    let mut rx = state.rx.lock().await;
-    while let Some(event_result) = rx.recv().await {
-        let event = event_result.unwrap();
+    loop {
+        // Wait for either a file system event or a message from the socket.
+        // Both `broadcast::Receiver::recv` and `ApiClient::recv_unsolicited` are cancel-safe.
+        let event = ::tokio::select! {
+            event_result = rx.recv() => match event_result {
+                Ok(event) => event,
+                Err(::tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    // TODO: resync all files
+                    eprintln!("{} file system events skipped (lagged)", skipped);
+                    continue;
+                }
+                Err(::tokio::sync::broadcast::error::RecvError::Closed) => break,
+            },
+            message = client.recv_unsolicited() => match message {
+                None | Some(Err(_)) | Some(Ok(::axum::extract::ws::Message::Close(_))) => {
+                    println!("disconnected");
+                    break;
+                }
+                Some(Ok(
+                    ::axum::extract::ws::Message::Ping(_) | ::axum::extract::ws::Message::Pong(_),
+                )) => continue,
+                Some(Ok(message)) => {
+                    eprintln!("unexpected message: {:?}", message);
+                    continue;
+                }
+            },
+        };
         enum Op {
             Delete(String),
             Push(String, String),
@@ -407,19 +430,24 @@ fn router() -> ::axum::Router<AppState> {
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use ::notify::Watcher as _;
 
-    let (tx, rx) = ::tokio::sync::mpsc::channel::<Result<::notify::Event, ::notify::Error>>(256);
+    let (tx, _) = ::tokio::sync::broadcast::channel::<::notify::Event>(256);
 
-    let mut watcher = ::notify::recommended_watcher(move |res| {
-        let _ = tx.blocking_send(res);
-    })?;
+    let watcher_tx = tx.clone();
+    let mut watcher =
+        ::notify::recommended_watcher(move |res: ::notify::Result<::notify::Event>| match res {
+            Ok(event) => {
+                // `send` fails only when there are no subscribers (no connections).
+                // Events are dropped in that case; the initial sync on connect covers them.
+                let _ = watcher_tx.send(event);
+            }
+            Err(e) => eprintln!("watch error: {:?}", e),
+        })?;
     watcher.watch(
         std::path::Path::new("bbb"),
         ::notify::RecursiveMode::Recursive,
     )?;
 
-    let router = router().with_state(AppState {
-        rx: std::sync::Arc::new(::tokio::sync::Mutex::new(rx)),
-    });
+    let router = router().with_state(AppState { tx });
     let addr = "0.0.0.0:3000";
     let listener = ::tokio::net::TcpListener::bind(addr).await?;
     ::axum::serve(listener, router).await?;

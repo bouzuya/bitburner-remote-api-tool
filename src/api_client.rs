@@ -382,6 +382,18 @@ impl ApiClient {
         }
     }
 
+    /// Receives a message that is not a response to a request.
+    ///
+    /// Call this only while no request is in flight (i.e. not concurrently with `call`).
+    /// Returns `None` when the connection is closed.
+    ///
+    /// Cancel-safe: dropping the future before completion does not lose a message.
+    pub async fn recv_unsolicited(
+        &mut self,
+    ) -> Option<Result<::axum::extract::ws::Message, ::axum::Error>> {
+        self.socket.recv().await
+    }
+
     async fn call_impl<T: Into<Request>, U: ::serde::de::DeserializeOwned>(
         &mut self,
         request: T,
