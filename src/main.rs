@@ -36,7 +36,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
 
     // Subscribe before the initial sync so that changes made during it are not missed.
     let mut rx = state.tx.subscribe();
-    let mut client = ApiClient::new(socket);
+    let client = ApiClient::new(socket);
 
     let GetAllFilesResult(files) = client
         .call(GetAllFiles {
@@ -89,8 +89,8 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     // }
 
     loop {
-        // Wait for either a file system event or a message from the socket.
-        // Both `broadcast::Receiver::recv` and `ApiClient::recv_unsolicited` are cancel-safe.
+        // Wait for either a file system event or the connection to be closed.
+        // Both `broadcast::Receiver::recv` and `ApiClient::closed` are cancel-safe.
         let event = ::tokio::select! {
             event_result = rx.recv() => match event_result {
                 Ok(event) => event,
@@ -101,19 +101,10 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 }
                 Err(::tokio::sync::broadcast::error::RecvError::Closed) => break,
             },
-            message = client.recv_unsolicited() => match message {
-                None | Some(Err(_)) | Some(Ok(::axum::extract::ws::Message::Close(_))) => {
-                    println!("disconnected");
-                    break;
-                }
-                Some(Ok(
-                    ::axum::extract::ws::Message::Ping(_) | ::axum::extract::ws::Message::Pong(_),
-                )) => continue,
-                Some(Ok(message)) => {
-                    eprintln!("unexpected message: {:?}", message);
-                    continue;
-                }
-            },
+            _ = client.closed() => {
+                println!("disconnected");
+                break;
+            }
         };
         enum Op {
             Delete(String),
@@ -296,7 +287,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
 }
 
 // async fn handle_socket(socket: ::axum::extract::ws::WebSocket) {
-//     let mut client = ApiClient::new(socket);
+//     let client = ApiClient::new(socket);
 
 //     match client.call(GetAllServers).await {
 //         Err(e) => println!("Error {:?}", e),

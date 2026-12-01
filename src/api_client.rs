@@ -46,7 +46,7 @@ impl Api<PushFile> for ApiClient {
     type Response = PushFileResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: PushFile,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -72,7 +72,7 @@ impl Api<GetFile> for ApiClient {
     type Response = GetFileResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: GetFile,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -103,7 +103,7 @@ impl Api<GetFileMetadata> for ApiClient {
     type Response = GetFileMetadataResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: GetFileMetadata,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -129,7 +129,7 @@ impl Api<DeleteFile> for ApiClient {
     type Response = DeleteFileResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: DeleteFile,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -160,7 +160,7 @@ impl Api<GetFileNames> for ApiClient {
     type Response = GetFileNamesResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: GetFileNames,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -192,7 +192,7 @@ impl Api<GetAllFiles> for ApiClient {
     type Response = GetAllFilesResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: GetAllFiles,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -226,7 +226,7 @@ impl Api<GetAllFileMetadata> for ApiClient {
     type Response = GetAllFileMetadataResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: GetAllFileMetadata,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -252,7 +252,7 @@ impl Api<CalculateRam> for ApiClient {
     type Response = CalculateRamResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: CalculateRam,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -275,7 +275,7 @@ impl Api<GetDefinitionFile> for ApiClient {
     type Response = GetDefinitionFileResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: GetDefinitionFile,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -302,7 +302,7 @@ impl Api<GetSaveFile> for ApiClient {
     type Response = GetSaveFileResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: GetSaveFile,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
@@ -333,15 +333,17 @@ impl Api<GetAllServers> for ApiClient {
     type Response = GetAllServersResult;
 
     async fn call(
-        &mut self,
+        &self,
         request: GetAllServers,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>> {
         self.call_impl(request).await
     }
 }
 
-#[derive(Debug, Eq, Hash, PartialEq, ::serde::Deserialize, ::serde::Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, ::serde::Deserialize, ::serde::Serialize)]
 struct Id(u32);
+
+const JSON_RPC_VERSION: &str = "2.0";
 
 /// <https://www.jsonrpc.org/specification>
 #[derive(::serde::Serialize)]
@@ -360,6 +362,19 @@ struct JsonRpcResponse {
     error: Option<JsonRpcResponseError>,
 }
 
+impl JsonRpcResponse {
+    fn into_result(self) -> Result<::serde_json::Value, CallError> {
+        if self.jsonrpc != JSON_RPC_VERSION {
+            return Err(CallError::InvalidJsonRpcVersion);
+        }
+        match (self.result, self.error) {
+            (Some(result), None) => Ok(result),
+            (None, Some(e)) => Err(CallError::JsonRpcErrorResponse(e)),
+            (None, None) | (Some(_), Some(_)) => Err(CallError::InvalidJsonRpcResponse),
+        }
+    }
+}
+
 #[derive(Debug, ::serde::Deserialize)]
 struct JsonRpcResponseError {
     code: i32,
@@ -368,116 +383,199 @@ struct JsonRpcResponseError {
 }
 
 pub struct ApiClient {
-    next_id: u32,
-    pending_requests: std::collections::HashMap<Id, Request>,
-    socket: ::axum::extract::ws::WebSocket,
+    next_id: std::sync::atomic::AtomicU32,
+    /// In-flight requests keyed by id. `None` means the connection is closed.
+    pending: std::sync::Arc<
+        std::sync::Mutex<
+            Option<
+                std::collections::HashMap<
+                    Id,
+                    ::tokio::sync::oneshot::Sender<Result<::serde_json::Value, CallError>>,
+                >,
+            >,
+        >,
+    >,
+    sink: ::tokio::sync::Mutex<
+        std::pin::Pin<
+            Box<
+                dyn ::futures_util::Sink<::axum::extract::ws::Message, Error = ::axum::Error>
+                    + Send,
+            >,
+        >,
+    >,
+    closed: ::tokio::sync::watch::Receiver<bool>,
+    reader: ::tokio::task::JoinHandle<()>,
 }
 
 impl ApiClient {
     pub fn new(socket: ::axum::extract::ws::WebSocket) -> Self {
+        use ::futures_util::StreamExt as _;
+        let (sink, stream) = socket.split();
+        Self::from_parts(sink, stream)
+    }
+
+    fn from_parts<Si, St>(sink: Si, stream: St) -> Self
+    where
+        Si: ::futures_util::Sink<::axum::extract::ws::Message, Error = ::axum::Error>
+            + Send
+            + 'static,
+        St: ::futures_util::Stream<Item = Result<::axum::extract::ws::Message, ::axum::Error>>
+            + Send
+            + Unpin
+            + 'static,
+    {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(Some(
+            std::collections::HashMap::new(),
+        )));
+        let (closed_tx, closed_rx) = ::tokio::sync::watch::channel(false);
+        let reader = ::tokio::spawn(read_loop(stream, pending.clone(), closed_tx));
         Self {
-            next_id: 1,
-            pending_requests: std::collections::HashMap::new(),
-            socket,
+            next_id: std::sync::atomic::AtomicU32::new(1),
+            pending,
+            sink: ::tokio::sync::Mutex::new(Box::pin(sink)),
+            closed: closed_rx,
+            reader,
         }
     }
 
-    /// Receives a message that is not a response to a request.
+    /// Completes when the connection is closed.
     ///
-    /// Call this only while no request is in flight (i.e. not concurrently with `call`).
-    /// Returns `None` when the connection is closed.
-    ///
-    /// Cancel-safe: dropping the future before completion does not lose a message.
-    pub async fn recv_unsolicited(
-        &mut self,
-    ) -> Option<Result<::axum::extract::ws::Message, ::axum::Error>> {
-        self.socket.recv().await
+    /// Cancel-safe.
+    pub async fn closed(&self) {
+        let mut closed = self.closed.clone();
+        // An error means the sender (reader task) is gone, which also means closed.
+        let _ = closed.wait_for(|closed| *closed).await;
     }
 
     async fn call_impl<T: Into<Request>, U: ::serde::de::DeserializeOwned>(
-        &mut self,
+        &self,
         request: T,
     ) -> Result<U, Box<dyn std::error::Error + Send + Sync>> {
-        const JSON_RPC_VERSION: &str = "2.0";
+        use ::futures_util::SinkExt as _;
 
-        let request: Request = request.into();
-
-        let id = self.next_id;
-        self.next_id += 1;
-        self.pending_requests.insert(Id(id), request.clone());
-
-        let message = JsonRpcRequest {
+        let id = Id(self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let message = ::serde_json::to_string(&JsonRpcRequest {
             jsonrpc: JSON_RPC_VERSION.to_owned(),
-            id: Id(id),
-            method_and_params: request,
-        };
-        let message = ::serde_json::to_string(&message).map_err(SendError::Serialize)?;
-        let message =
-            ::axum::extract::ws::Message::Text(::axum::extract::ws::Utf8Bytes::from(message));
-        self.socket
-            .send(message)
-            .await
-            .map_err(SendError::SocketSend)?;
+            id,
+            method_and_params: request.into(),
+        })
+        .map_err(CallError::Serialize)?;
 
-        let message_result = self
-            .socket
-            .recv()
-            .await
-            .ok_or(SendError::NoReceivedMessage)?;
-        let message = message_result.map_err(SendError::SocketReceive)?;
-        let text = message
-            .to_text()
-            .map_err(SendError::ReceivedMessageToText)?;
-        let response =
-            ::serde_json::from_str::<JsonRpcResponse>(&text).map_err(SendError::Deserialize)?;
-
-        if response.jsonrpc != JSON_RPC_VERSION {
-            return Err(SendError::InvalidJsonRpcVersion)?;
+        // Register the return envelope before sending, so that a fast response is not missed.
+        let (tx, rx) = ::tokio::sync::oneshot::channel();
+        match self.pending.lock().expect("pending lock").as_mut() {
+            None => return Err(CallError::Disconnected)?,
+            Some(pending) => {
+                pending.insert(id, tx);
+            }
         }
 
-        let result = match (response.result, response.error) {
-            (None, None) | (Some(_), Some(_)) => {
-                return Err(SendError::InvalidJsonRpcResponse)?;
+        let send_result = self
+            .sink
+            .lock()
+            .await
+            .send(::axum::extract::ws::Message::Text(message.into()))
+            .await;
+        if let Err(e) = send_result {
+            if let Some(pending) = self.pending.lock().expect("pending lock").as_mut() {
+                pending.remove(&id);
             }
-            (Some(result), None) => result,
-            (None, Some(e)) => {
-                return Err(SendError::JsonRpcErrorResponse(e))?;
-            }
-        };
+            return Err(CallError::SocketSend(e))?;
+        }
 
-        let _pending_request = self
-            .pending_requests
-            .remove(&response.id)
-            .ok_or(SendError::NoPendingRequest)?;
-
-        let result = ::serde_json::from_value::<U>(result).map_err(SendError::DeserializeResult)?;
-        return Ok(result);
+        // The sender is dropped without sending when the connection is closed.
+        let result = rx.await.map_err(|_| CallError::Disconnected)??;
+        let result = ::serde_json::from_value::<U>(result).map_err(CallError::DeserializeResult)?;
+        Ok(result)
     }
 }
 
+impl Drop for ApiClient {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+/// Reads messages from the socket and delivers each response to the caller waiting for its id.
+async fn read_loop<St>(
+    mut stream: St,
+    pending: std::sync::Arc<
+        std::sync::Mutex<
+            Option<
+                std::collections::HashMap<
+                    Id,
+                    ::tokio::sync::oneshot::Sender<Result<::serde_json::Value, CallError>>,
+                >,
+            >,
+        >,
+    >,
+    closed: ::tokio::sync::watch::Sender<bool>,
+) where
+    St: ::futures_util::Stream<Item = Result<::axum::extract::ws::Message, ::axum::Error>> + Unpin,
+{
+    use ::futures_util::StreamExt as _;
+
+    while let Some(message_result) = stream.next().await {
+        let text = match message_result {
+            Err(e) => {
+                eprintln!("socket receive error: {}", e);
+                break;
+            }
+            Ok(::axum::extract::ws::Message::Close(_)) => break,
+            Ok(::axum::extract::ws::Message::Ping(_) | ::axum::extract::ws::Message::Pong(_)) => {
+                continue;
+            }
+            Ok(::axum::extract::ws::Message::Text(text)) => text,
+            Ok(message @ ::axum::extract::ws::Message::Binary(_)) => {
+                eprintln!("unexpected message: {:?}", message);
+                continue;
+            }
+        };
+
+        let response = match ::serde_json::from_str::<JsonRpcResponse>(text.as_str()) {
+            Ok(response) => response,
+            Err(e) => {
+                eprintln!("invalid json rpc response: {} ({:?})", e, text.as_str());
+                continue;
+            }
+        };
+
+        let sender = pending
+            .lock()
+            .expect("pending lock")
+            .as_mut()
+            .and_then(|pending| pending.remove(&response.id));
+        match sender {
+            None => eprintln!("response for unknown id: {:?}", response.id),
+            Some(sender) => {
+                // An error means the caller is gone (cancelled). Nothing to do.
+                let _ = sender.send(response.into_result());
+            }
+        }
+    }
+
+    // Dropping all senders wakes up every waiting caller with `Disconnected`.
+    pending.lock().expect("pending lock").take();
+    let _ = closed.send(true);
+}
+
 #[derive(Debug, ::thiserror::Error)]
-enum SendError {
-    #[error("deserialize {0:?}")]
-    Deserialize(::serde_json::Error),
-    #[error("deserialize result")]
+enum CallError {
+    #[error("deserialize result: {0}")]
     DeserializeResult(::serde_json::Error),
+    #[error("disconnected")]
+    Disconnected,
     #[error("invalid json rpc response")]
     InvalidJsonRpcResponse,
     #[error("invalid json rpc version")]
     InvalidJsonRpcVersion,
-    #[error("json rpc error response")]
+    #[error("json rpc error response: {0:?}")]
     JsonRpcErrorResponse(JsonRpcResponseError),
-    #[error("no pending request")]
-    NoPendingRequest,
-    #[error("no received message")]
-    NoReceivedMessage,
-    #[error("received message to text")]
-    ReceivedMessageToText(::axum::Error),
-    #[error("serialize")]
+    #[error("serialize: {0}")]
     Serialize(::serde_json::Error),
-    #[error("socket receive")]
-    SocketReceive(::axum::Error),
-    #[error("socket send")]
+    #[error("socket send: {0}")]
     SocketSend(::axum::Error),
 }
 
@@ -485,7 +583,7 @@ pub trait Api<R: Into<Request>> {
     type Response;
 
     async fn call(
-        &mut self,
+        &self,
         request: R,
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>>;
 }
