@@ -478,11 +478,21 @@ impl ApiClient {
             .await
             .send(::axum::extract::ws::Message::Text(message.into()))
             .await;
-        if let Err(e) = send_result {
-            if let Some(pending) = self.pending.lock().expect("pending lock").as_mut() {
-                pending.remove(&id);
+        match send_result {
+            Ok(()) => {
+                // do nothing
             }
-            return Err(CallError::SocketSend(e))?;
+            Err(e) => {
+                match self.pending.lock().expect("pending lock").as_mut() {
+                    None => {
+                        // do nothing (already closed; the sender has been dropped)
+                    }
+                    Some(pending) => {
+                        pending.remove(&id);
+                    }
+                }
+                return Err(CallError::SocketSend(e))?;
+            }
         }
 
         // The sender is dropped without sending when the connection is closed.
