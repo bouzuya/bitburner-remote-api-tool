@@ -125,20 +125,13 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 }
                 ::notify::event::CreateKind::File => {
                     for path in &event.paths {
-                        if !path.extension().is_some_and(|it| it == "ts") {
-                            println!("{:?} skipped", path);
-                            continue;
-                        }
-                        let dir = std::path::PathBuf::from("bbb");
-                        match path
-                            .strip_prefix(&dir)
-                            .expect("entry path starts with base_path")
-                            .to_str()
-                        {
-                            None => {}
+                        match to_sync_target_filename(path) {
+                            None => {
+                                // do nothing
+                            }
                             Some(filename) => {
                                 let content = std::fs::read_to_string(path).unwrap();
-                                ops.push(Op::Push(filename.to_string(), content));
+                                ops.push(Op::Push(filename, content));
                             }
                         }
                     }
@@ -150,21 +143,13 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 }
                 ::notify::event::ModifyKind::Data(_) => {
                     for path in &event.paths {
-                        if !path.extension().is_some_and(|it| it == "ts") {
-                            println!("{:?} skipped", path);
-                            continue;
-                        }
-
-                        let dir = std::path::PathBuf::from("bbb");
-                        match path
-                            .strip_prefix(&dir)
-                            .expect("entry path starts with base_path")
-                            .to_str()
-                        {
-                            None => {}
+                        match to_sync_target_filename(path) {
+                            None => {
+                                // do nothing
+                            }
                             Some(filename) => {
                                 let content = std::fs::read_to_string(path).unwrap();
-                                ops.push(Op::Push(filename.to_string(), content));
+                                ops.push(Op::Push(filename, content));
                             }
                         }
                     }
@@ -175,40 +160,25 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 ::notify::event::ModifyKind::Name(rename_mode) => match rename_mode {
                     ::notify::event::RenameMode::To => {
                         for path in &event.paths {
-                            if !path.extension().is_some_and(|it| it == "ts") {
-                                println!("{:?} skipped", path);
-                                continue;
-                            }
-
-                            let dir = std::path::PathBuf::from("bbb");
-                            match path
-                                .strip_prefix(&dir)
-                                .expect("entry path starts with base_path")
-                                .to_str()
-                            {
-                                None => {}
+                            match to_sync_target_filename(path) {
+                                None => {
+                                    // do nothing
+                                }
                                 Some(filename) => {
                                     let content = std::fs::read_to_string(path).unwrap();
-                                    ops.push(Op::Push(filename.to_string(), content));
+                                    ops.push(Op::Push(filename, content));
                                 }
                             }
                         }
                     }
                     ::notify::event::RenameMode::From => {
                         for path in &event.paths {
-                            if !path.extension().is_some_and(|it| it == "ts") {
-                                println!("{:?} skipped", path);
-                                continue;
-                            }
-                            let dir = std::path::PathBuf::from("bbb");
-                            match path
-                                .strip_prefix(&dir)
-                                .expect("entry path starts with base_path")
-                                .to_str()
-                            {
-                                None => {}
+                            match to_sync_target_filename(path) {
+                                None => {
+                                    // do nothing
+                                }
                                 Some(filename) => {
-                                    ops.push(Op::Delete(filename.to_string()));
+                                    ops.push(Op::Delete(filename));
                                 }
                             }
                         }
@@ -228,19 +198,12 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 }
                 ::notify::event::RemoveKind::File => {
                     for path in &event.paths {
-                        if !path.extension().is_some_and(|it| it == "ts") {
-                            println!("{:?} skipped", path);
-                            continue;
-                        }
-                        let dir = std::path::PathBuf::from("bbb");
-                        match path
-                            .strip_prefix(&dir)
-                            .expect("entry path starts with base_path")
-                            .to_str()
-                        {
-                            None => {}
+                        match to_sync_target_filename(path) {
+                            None => {
+                                // do nothing
+                            }
                             Some(filename) => {
-                                ops.push(Op::Delete(filename.to_string()));
+                                ops.push(Op::Delete(filename));
                             }
                         }
                     }
@@ -443,6 +406,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = ::tokio::net::TcpListener::bind(addr).await?;
     ::axum::serve(listener, router).await?;
     Ok(())
+}
+
+/// Returns the remote filename if `path` is a sync target.
+fn to_sync_target_filename(path: &std::path::Path) -> Option<String> {
+    if !path.extension().is_some_and(|it| it == "ts") {
+        println!("{:?} skipped", path);
+        return None;
+    }
+    let dir = std::path::PathBuf::from("bbb");
+    path.strip_prefix(&dir)
+        .expect("entry path starts with base_path")
+        .to_str()
+        .map(|it| it.to_string())
 }
 
 fn read_dir_recursive<P: AsRef<std::path::Path>>(
