@@ -246,7 +246,7 @@ impl From<CalculateRam> for Request {
 }
 
 #[derive(Clone, Debug, ::serde::Deserialize)]
-pub struct CalculateRamResult(pub i32);
+pub struct CalculateRamResult(pub f64);
 
 impl Api<CalculateRam> for ApiClient {
     type Response = CalculateRamResult;
