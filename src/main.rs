@@ -380,9 +380,19 @@ fn router() -> ::axum::Router<AppState> {
     ::axum::Router::new().route("/", ::axum::routing::any(handler))
 }
 
+#[derive(Debug, ::clap::Parser)]
+struct Args {
+    /// Port to listen on. 0 lets the OS assign an available port.
+    #[arg(long, env = "PORT", default_value_t = 0)]
+    port: u16,
+}
+
 #[::tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use ::clap::Parser as _;
     use ::notify::Watcher as _;
+
+    let args = Args::parse();
 
     let (tx, _) = ::tokio::sync::broadcast::channel::<::notify::Event>(256);
 
@@ -402,9 +412,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     )?;
 
     let router = router().with_state(AppState { tx });
-    // Port 0 lets the OS assign an available port.
-    let addr = "0.0.0.0:0";
-    let listener = ::tokio::net::TcpListener::bind(addr).await?;
+    let listener = ::tokio::net::TcpListener::bind(("0.0.0.0", args.port)).await?;
     println!("listening on port {}", listener.local_addr()?.port());
     ::axum::serve(listener, router).await?;
     Ok(())
