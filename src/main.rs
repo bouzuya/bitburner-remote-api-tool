@@ -402,8 +402,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     )?;
 
     let router = router().with_state(AppState { tx });
-    let addr = "0.0.0.0:3000";
+    // Port 0 lets the OS assign an available port.
+    let addr = "0.0.0.0:0";
     let listener = ::tokio::net::TcpListener::bind(addr).await?;
+    println!("listening on port {}", listener.local_addr()?.port());
     ::axum::serve(listener, router).await?;
     Ok(())
 }
