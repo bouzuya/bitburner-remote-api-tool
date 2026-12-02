@@ -410,7 +410,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 /// Returns the remote filename if `path` is a sync target.
 fn to_sync_target_filename(path: &std::path::Path) -> Option<String> {
-    if !path.extension().is_some_and(|it| it == "ts") {
+    // Extensions accepted by Bitburner (see `validScriptExtensions` and `validTextExtensions` in bitburner-src).
+    const SYNC_TARGET_EXTENSIONS: [&str; 8] =
+        ["js", "jsx", "ts", "tsx", "script", "txt", "json", "css"];
+    if !path
+        .extension()
+        .and_then(|it| it.to_str())
+        .is_some_and(|it| SYNC_TARGET_EXTENSIONS.contains(&it))
+    {
         println!("{:?} skipped", path);
         return None;
     }
