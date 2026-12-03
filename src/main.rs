@@ -131,10 +131,14 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                             None => {
                                 // do nothing
                             }
-                            Some(filename) => {
-                                let content = std::fs::read_to_string(path).unwrap();
-                                ops.push(Op::Push(filename, content));
-                            }
+                            Some(filename) => match std::fs::read_to_string(path) {
+                                Err(e) => {
+                                    eprintln!("{:?} read failed (skipped): {}", path, e);
+                                }
+                                Ok(content) => {
+                                    ops.push(Op::Push(filename, content));
+                                }
+                            },
                         }
                     }
                 }
@@ -149,10 +153,14 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                             None => {
                                 // do nothing
                             }
-                            Some(filename) => {
-                                let content = std::fs::read_to_string(path).unwrap();
-                                ops.push(Op::Push(filename, content));
-                            }
+                            Some(filename) => match std::fs::read_to_string(path) {
+                                Err(e) => {
+                                    eprintln!("{:?} read failed (skipped): {}", path, e);
+                                }
+                                Ok(content) => {
+                                    ops.push(Op::Push(filename, content));
+                                }
+                            },
                         }
                     }
                 }
@@ -166,10 +174,14 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                                 None => {
                                     // do nothing
                                 }
-                                Some(filename) => {
-                                    let content = std::fs::read_to_string(path).unwrap();
-                                    ops.push(Op::Push(filename, content));
-                                }
+                                Some(filename) => match std::fs::read_to_string(path) {
+                                    Err(e) => {
+                                        eprintln!("{:?} read failed (skipped): {}", path, e);
+                                    }
+                                    Ok(content) => {
+                                        ops.push(Op::Push(filename, content));
+                                    }
+                                },
                             }
                         }
                     }
