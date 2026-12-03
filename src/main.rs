@@ -384,6 +384,10 @@ fn router() -> ::axum::Router<AppState> {
 
 #[derive(Debug, ::clap::Parser)]
 struct Args {
+    /// Address to listen on. Use 0.0.0.0 to accept connections from other hosts.
+    #[arg(long, default_value = "127.0.0.1")]
+    host: std::net::IpAddr,
+
     /// Port to listen on. 0 lets the OS assign an available port.
     #[arg(long, env = "PORT", default_value_t = 0)]
     port: u16,
@@ -419,8 +423,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("watching {:?}", dir);
 
     let router = router().with_state(AppState { dir, tx });
-    let listener = ::tokio::net::TcpListener::bind(("0.0.0.0", args.port)).await?;
-    println!("listening on port {}", listener.local_addr()?.port());
+    let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
+    println!("listening on {}", listener.local_addr()?);
     ::axum::serve(listener, router).await?;
     Ok(())
 }
