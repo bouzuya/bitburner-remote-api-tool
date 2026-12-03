@@ -19,6 +19,8 @@ use self::api_client::PushFile;
 
 #[derive(Clone)]
 struct AppState {
+    /// Canonicalized directory to watch and sync.
+    dir: std::path::PathBuf,
     tx: ::tokio::sync::broadcast::Sender<::notify::Event>,
 }
 
@@ -51,7 +53,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
         .map(|it| (it.filename, it.content))
         .collect::<BTreeMap<String, String>>();
 
-    let mut current_local_files = read_dir_recursive("bbb")
+    let mut current_local_files = read_dir_recursive(&state.dir)
         // FIXME: unwrap
         .unwrap()
         .into_iter()
@@ -125,7 +127,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 }
                 ::notify::event::CreateKind::File => {
                     for path in &event.paths {
-                        match to_sync_target_filename(path) {
+                        match to_sync_target_filename(&state.dir, path) {
                             None => {
                                 // do nothing
                             }
@@ -143,7 +145,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 }
                 ::notify::event::ModifyKind::Data(_) => {
                     for path in &event.paths {
-                        match to_sync_target_filename(path) {
+                        match to_sync_target_filename(&state.dir, path) {
                             None => {
                                 // do nothing
                             }
@@ -160,7 +162,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 ::notify::event::ModifyKind::Name(rename_mode) => match rename_mode {
                     ::notify::event::RenameMode::To => {
                         for path in &event.paths {
-                            match to_sync_target_filename(path) {
+                            match to_sync_target_filename(&state.dir, path) {
                                 None => {
                                     // do nothing
                                 }
@@ -173,7 +175,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                     }
                     ::notify::event::RenameMode::From => {
                         for path in &event.paths {
-                            match to_sync_target_filename(path) {
+                            match to_sync_target_filename(&state.dir, path) {
                                 None => {
                                     // do nothing
                                 }
@@ -198,7 +200,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 }
                 ::notify::event::RemoveKind::File => {
                     for path in &event.paths {
-                        match to_sync_target_filename(path) {
+                        match to_sync_target_filename(&state.dir, path) {
                             None => {
                                 // do nothing
                             }
@@ -385,6 +387,10 @@ struct Args {
     /// Port to listen on. 0 lets the OS assign an available port.
     #[arg(long, env = "PORT", default_value_t = 0)]
     port: u16,
+
+    /// Directory to watch and sync.
+    #[arg(long, default_value = ".")]
+    dir: std::path::PathBuf,
 }
 
 #[::tokio::main]
@@ -393,6 +399,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use ::notify::Watcher as _;
 
     let args = Args::parse();
+
+    // Canonicalize so that it matches the (absolute) paths in file system events.
+    let dir = args.dir.canonicalize()?;
 
     let (tx, _) = ::tokio::sync::broadcast::channel::<::notify::Event>(256);
 
@@ -406,12 +415,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             Err(e) => eprintln!("watch error: {:?}", e),
         })?;
-    watcher.watch(
-        std::path::Path::new("bbb"),
-        ::notify::RecursiveMode::Recursive,
-    )?;
+    watcher.watch(&dir, ::notify::RecursiveMode::Recursive)?;
+    println!("watching {:?}", dir);
 
-    let router = router().with_state(AppState { tx });
+    let router = router().with_state(AppState { dir, tx });
     let listener = ::tokio::net::TcpListener::bind(("0.0.0.0", args.port)).await?;
     println!("listening on port {}", listener.local_addr()?.port());
     ::axum::serve(listener, router).await?;
@@ -419,7 +426,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 
 /// Returns the remote filename if `path` is a sync target.
-fn to_sync_target_filename(path: &std::path::Path) -> Option<String> {
+fn to_sync_target_filename(dir: &std::path::Path, path: &std::path::Path) -> Option<String> {
     // Extensions accepted by Bitburner (see `validScriptExtensions` and `validTextExtensions` in bitburner-src).
     const SYNC_TARGET_EXTENSIONS: [&str; 8] =
         ["js", "jsx", "ts", "tsx", "script", "txt", "json", "css"];
@@ -431,8 +438,7 @@ fn to_sync_target_filename(path: &std::path::Path) -> Option<String> {
         println!("{:?} skipped", path);
         return None;
     }
-    let dir = std::path::PathBuf::from("bbb");
-    path.strip_prefix(&dir)
+    path.strip_prefix(dir)
         .expect("entry path starts with base_path")
         .to_str()
         .map(|it| it.to_string())
