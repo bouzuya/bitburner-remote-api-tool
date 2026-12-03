@@ -40,13 +40,18 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     let mut rx = state.tx.subscribe();
     let client = ApiClient::new(socket);
 
-    let GetAllFilesResult(files) = client
+    let GetAllFilesResult(files) = match client
         .call(GetAllFiles {
             server: "home".to_string(),
         })
         .await
-        // FIXME: unwrap
-        .unwrap();
+    {
+        Err(e) => {
+            eprintln!("initial sync failed (disconnecting): {}", e);
+            return;
+        }
+        Ok(result) => result,
+    };
 
     let current_remote_files = files
         .into_iter()
