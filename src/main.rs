@@ -58,11 +58,13 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
         .map(|it| (it.filename, it.content))
         .collect::<BTreeMap<String, String>>();
 
-    let mut current_local_files = read_dir_recursive(&state.dir)
-        // FIXME: unwrap
-        .unwrap()
-        .into_iter()
-        .collect::<BTreeMap<String, String>>();
+    let mut current_local_files = match read_dir_recursive(&state.dir) {
+        Err(e) => {
+            eprintln!("initial sync failed (disconnecting): {}", e);
+            return;
+        }
+        Ok(entries) => entries.into_iter().collect::<BTreeMap<String, String>>(),
+    };
 
     for (local_filename, local_content) in &current_local_files {
         match current_remote_files.get(local_filename) {
