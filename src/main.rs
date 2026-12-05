@@ -448,16 +448,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-/// Returns the remote filename if `path` is a sync target.
-fn to_sync_target_filename(dir: &std::path::Path, path: &std::path::Path) -> Option<String> {
+/// Returns `true` if `path` has an extension accepted by Bitburner.
+fn has_sync_target_extension(path: &std::path::Path) -> bool {
     // Extensions accepted by Bitburner (see `validScriptExtensions` and `validTextExtensions` in bitburner-src).
     const SYNC_TARGET_EXTENSIONS: [&str; 8] =
         ["js", "jsx", "ts", "tsx", "script", "txt", "json", "css"];
-    if !path
-        .extension()
+    path.extension()
         .and_then(|it| it.to_str())
         .is_some_and(|it| SYNC_TARGET_EXTENSIONS.contains(&it))
-    {
+}
+
+/// Returns the remote filename if `path` is a sync target.
+fn to_sync_target_filename(dir: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    if !has_sync_target_extension(path) {
         println!("{:?} skipped", path);
         return None;
     }
@@ -481,6 +484,9 @@ fn read_dir_recursive<P: AsRef<std::path::Path>>(
             if file_type.is_dir() {
                 f(base_path, &entry.path(), entries)?;
             } else if file_type.is_file() {
+                if !has_sync_target_extension(&entry.path()) {
+                    continue;
+                }
                 match entry
                     .path()
                     .strip_prefix(base_path)
@@ -532,6 +538,38 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn test_read_dir_recursive_skips_non_sync_target_extensions() -> std::io::Result<()> {
+        let temp_dir = ::tempfile::tempdir()?;
+        std::fs::write(temp_dir.path().join("file1.js"), "content1")?;
+        std::fs::write(temp_dir.path().join("file2.md"), "content2")?;
+        std::fs::write(temp_dir.path().join(".gitignore"), "content3")?;
+        let files = read_dir_recursive(temp_dir.path())?;
+        assert_eq!(
+            files,
+            vec![("file1.js".to_string(), "content1".to_string())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_has_sync_target_extension() {
+        for path in [
+            "a.js", "a.jsx", "a.ts", "a.tsx", "a.script", "a.txt", "a.json", "a.css", "d/a.js",
+        ] {
+            assert!(
+                has_sync_target_extension(std::path::Path::new(path)),
+                "{path}"
+            );
+        }
+        for path in ["a", "a.md", "a.JS", ".gitignore", "a.js.swp", "a.js~"] {
+            assert!(
+                !has_sync_target_extension(std::path::Path::new(path)),
+                "{path}"
+            );
+        }
     }
 
     #[test]
