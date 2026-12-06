@@ -529,7 +529,9 @@ mod tests {
         std::fs::create_dir_all(temp_dir.path().join("bbb"))?;
         std::fs::write(temp_dir.path().join("bbb").join("file1.txt"), "content1")?;
         std::fs::write(temp_dir.path().join("bbb").join("file2.txt"), "content2")?;
-        let files = read_dir_recursive(temp_dir.path().join("bbb"))?;
+        let mut files = read_dir_recursive(temp_dir.path().join("bbb"))?;
+        // `read_dir` does not guarantee any order.
+        files.sort();
         assert_eq!(
             files,
             vec![
