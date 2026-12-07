@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn test_app_state() {
-        fn asset_impls<T: Clone + Send + Sync>() {}
-        asset_impls::<AppState>();
+        fn assert_impls<T: Clone + Send + Sync>() {}
+        assert_impls::<AppState>();
     }
 }
