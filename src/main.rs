@@ -115,122 +115,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 break;
             }
         };
-        enum Op {
-            Delete(String),
-            Push(String, String),
-        }
-        let mut ops = vec![];
-        match event.kind {
-            ::notify::EventKind::Any
-            | ::notify::EventKind::Access(_)
-            | ::notify::EventKind::Other => {
-                // do nothing
-            }
-            ::notify::EventKind::Create(create_kind) => match create_kind {
-                ::notify::event::CreateKind::Any
-                | ::notify::event::CreateKind::Folder
-                | ::notify::event::CreateKind::Other => {
-                    // do nothing
-                }
-                ::notify::event::CreateKind::File => {
-                    for path in &event.paths {
-                        match to_sync_target_filename(&state.dir, path) {
-                            None => {
-                                // do nothing
-                            }
-                            Some(filename) => match std::fs::read_to_string(path) {
-                                Err(e) => {
-                                    eprintln!("{:?} read failed (skipped): {}", path, e);
-                                }
-                                Ok(content) => {
-                                    ops.push(Op::Push(filename, content));
-                                }
-                            },
-                        }
-                    }
-                }
-            },
-            ::notify::EventKind::Modify(modify_kind) => match modify_kind {
-                ::notify::event::ModifyKind::Any | ::notify::event::ModifyKind::Other => {
-                    // do nothing
-                }
-                ::notify::event::ModifyKind::Data(_) => {
-                    for path in &event.paths {
-                        match to_sync_target_filename(&state.dir, path) {
-                            None => {
-                                // do nothing
-                            }
-                            Some(filename) => match std::fs::read_to_string(path) {
-                                Err(e) => {
-                                    eprintln!("{:?} read failed (skipped): {}", path, e);
-                                }
-                                Ok(content) => {
-                                    ops.push(Op::Push(filename, content));
-                                }
-                            },
-                        }
-                    }
-                }
-                ::notify::event::ModifyKind::Metadata(_) => {
-                    // TODO
-                }
-                ::notify::event::ModifyKind::Name(rename_mode) => match rename_mode {
-                    ::notify::event::RenameMode::To => {
-                        for path in &event.paths {
-                            match to_sync_target_filename(&state.dir, path) {
-                                None => {
-                                    // do nothing
-                                }
-                                Some(filename) => match std::fs::read_to_string(path) {
-                                    Err(e) => {
-                                        eprintln!("{:?} read failed (skipped): {}", path, e);
-                                    }
-                                    Ok(content) => {
-                                        ops.push(Op::Push(filename, content));
-                                    }
-                                },
-                            }
-                        }
-                    }
-                    ::notify::event::RenameMode::From => {
-                        for path in &event.paths {
-                            match to_sync_target_filename(&state.dir, path) {
-                                None => {
-                                    // do nothing
-                                }
-                                Some(filename) => {
-                                    ops.push(Op::Delete(filename));
-                                }
-                            }
-                        }
-                    }
-                    ::notify::event::RenameMode::Any
-                    | ::notify::event::RenameMode::Both
-                    | ::notify::event::RenameMode::Other => {
-                        // do nothing
-                    }
-                },
-            },
-            ::notify::EventKind::Remove(remove_kind) => match remove_kind {
-                ::notify::event::RemoveKind::Any
-                | ::notify::event::RemoveKind::Folder
-                | ::notify::event::RemoveKind::Other => {
-                    // do nothing
-                }
-                ::notify::event::RemoveKind::File => {
-                    for path in &event.paths {
-                        match to_sync_target_filename(&state.dir, path) {
-                            None => {
-                                // do nothing
-                            }
-                            Some(filename) => {
-                                ops.push(Op::Delete(filename));
-                            }
-                        }
-                    }
-                }
-            },
-        }
+        let ops = to_ops(&state.dir, &event);
 
         for op in ops {
             match op {
@@ -448,6 +333,127 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
+#[derive(Debug, PartialEq)]
+enum Op {
+    Delete(String),
+    Push(String, String),
+}
+
+/// Converts a file system event into operations on the remote.
+fn to_ops(dir: &std::path::Path, event: &::notify::Event) -> Vec<Op> {
+    let mut ops = vec![];
+    match event.kind {
+        ::notify::EventKind::Any | ::notify::EventKind::Access(_) | ::notify::EventKind::Other => {
+            // do nothing
+        }
+        ::notify::EventKind::Create(create_kind) => match create_kind {
+            ::notify::event::CreateKind::Any
+            | ::notify::event::CreateKind::Folder
+            | ::notify::event::CreateKind::Other => {
+                // do nothing
+            }
+            ::notify::event::CreateKind::File => {
+                for path in &event.paths {
+                    match to_sync_target_filename(dir, path) {
+                        None => {
+                            // do nothing
+                        }
+                        Some(filename) => match std::fs::read_to_string(path) {
+                            Err(e) => {
+                                eprintln!("{:?} read failed (skipped): {}", path, e);
+                            }
+                            Ok(content) => {
+                                ops.push(Op::Push(filename, content));
+                            }
+                        },
+                    }
+                }
+            }
+        },
+        ::notify::EventKind::Modify(modify_kind) => match modify_kind {
+            ::notify::event::ModifyKind::Any | ::notify::event::ModifyKind::Other => {
+                // do nothing
+            }
+            ::notify::event::ModifyKind::Data(_) => {
+                for path in &event.paths {
+                    match to_sync_target_filename(dir, path) {
+                        None => {
+                            // do nothing
+                        }
+                        Some(filename) => match std::fs::read_to_string(path) {
+                            Err(e) => {
+                                eprintln!("{:?} read failed (skipped): {}", path, e);
+                            }
+                            Ok(content) => {
+                                ops.push(Op::Push(filename, content));
+                            }
+                        },
+                    }
+                }
+            }
+            ::notify::event::ModifyKind::Metadata(_) => {
+                // TODO
+            }
+            ::notify::event::ModifyKind::Name(rename_mode) => match rename_mode {
+                ::notify::event::RenameMode::To => {
+                    for path in &event.paths {
+                        match to_sync_target_filename(dir, path) {
+                            None => {
+                                // do nothing
+                            }
+                            Some(filename) => match std::fs::read_to_string(path) {
+                                Err(e) => {
+                                    eprintln!("{:?} read failed (skipped): {}", path, e);
+                                }
+                                Ok(content) => {
+                                    ops.push(Op::Push(filename, content));
+                                }
+                            },
+                        }
+                    }
+                }
+                ::notify::event::RenameMode::From => {
+                    for path in &event.paths {
+                        match to_sync_target_filename(dir, path) {
+                            None => {
+                                // do nothing
+                            }
+                            Some(filename) => {
+                                ops.push(Op::Delete(filename));
+                            }
+                        }
+                    }
+                }
+                ::notify::event::RenameMode::Any
+                | ::notify::event::RenameMode::Both
+                | ::notify::event::RenameMode::Other => {
+                    // do nothing
+                }
+            },
+        },
+        ::notify::EventKind::Remove(remove_kind) => match remove_kind {
+            ::notify::event::RemoveKind::Any
+            | ::notify::event::RemoveKind::Folder
+            | ::notify::event::RemoveKind::Other => {
+                // do nothing
+            }
+            ::notify::event::RemoveKind::File => {
+                for path in &event.paths {
+                    match to_sync_target_filename(dir, path) {
+                        None => {
+                            // do nothing
+                        }
+                        Some(filename) => {
+                            ops.push(Op::Delete(filename));
+                        }
+                    }
+                }
+            }
+        },
+    }
+    ops
+}
+
 /// Returns `true` if `path` has an extension accepted by Bitburner.
 fn has_sync_target_extension(path: &std::path::Path) -> bool {
     // Extensions accepted by Bitburner (see `validScriptExtensions` and `validTextExtensions` in bitburner-src).
@@ -524,7 +530,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_read_dir_recursive() -> std::io::Result<()> {
+    fn test_read_dir_recursive() -> ::anyhow::Result<()> {
         let temp_dir = ::tempfile::tempdir()?;
         std::fs::create_dir_all(temp_dir.path().join("bbb"))?;
         std::fs::write(temp_dir.path().join("bbb").join("file1.txt"), "content1")?;
@@ -543,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn test_read_dir_recursive_skips_non_sync_target_extensions() -> std::io::Result<()> {
+    fn test_read_dir_recursive_skips_non_sync_target_extensions() -> ::anyhow::Result<()> {
         let temp_dir = ::tempfile::tempdir()?;
         std::fs::write(temp_dir.path().join("file1.js"), "content1")?;
         std::fs::write(temp_dir.path().join("file2.md"), "content2")?;
@@ -572,6 +578,154 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    /// Returns a canonicalized temporary directory, like `AppState::dir`.
+    fn canonical_temp_dir() -> ::anyhow::Result<(::tempfile::TempDir, std::path::PathBuf)> {
+        let temp_dir = ::tempfile::tempdir()?;
+        let dir = temp_dir.path().canonicalize()?;
+        Ok((temp_dir, dir))
+    }
+
+    fn event(kind: ::notify::EventKind, path: std::path::PathBuf) -> ::notify::Event {
+        ::notify::Event::new(kind).add_path(path)
+    }
+
+    #[test]
+    fn test_to_ops_push() -> ::anyhow::Result<()> {
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        std::fs::create_dir_all(dir.join("sub"))?;
+        std::fs::write(dir.join("a.js"), "content-a")?;
+        std::fs::write(dir.join("sub").join("b.ts"), "content-b")?;
+        for kind in [
+            ::notify::EventKind::Create(::notify::event::CreateKind::File),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Data(
+                ::notify::event::DataChange::Any,
+            )),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Name(
+                ::notify::event::RenameMode::To,
+            )),
+        ] {
+            assert_eq!(
+                to_ops(&dir, &event(kind, dir.join("a.js"))),
+                vec![Op::Push("a.js".to_string(), "content-a".to_string())],
+                "{kind:?}"
+            );
+            assert_eq!(
+                to_ops(&dir, &event(kind, dir.join("sub").join("b.ts"))),
+                vec![Op::Push("sub/b.ts".to_string(), "content-b".to_string())],
+                "{kind:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_to_ops_delete() -> ::anyhow::Result<()> {
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        for kind in [
+            ::notify::EventKind::Remove(::notify::event::RemoveKind::File),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Name(
+                ::notify::event::RenameMode::From,
+            )),
+        ] {
+            // The file no longer exists when these events are received.
+            assert_eq!(
+                to_ops(&dir, &event(kind, dir.join("sub").join("a.js"))),
+                vec![Op::Delete("sub/a.js".to_string())],
+                "{kind:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_to_ops_multiple_paths() -> ::anyhow::Result<()> {
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        let event = ::notify::Event::new(::notify::EventKind::Remove(
+            ::notify::event::RemoveKind::File,
+        ))
+        .add_path(dir.join("a.js"))
+        .add_path(dir.join("b.md"))
+        .add_path(dir.join("c.txt"));
+        assert_eq!(
+            to_ops(&dir, &event),
+            vec![
+                Op::Delete("a.js".to_string()),
+                Op::Delete("c.txt".to_string())
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_to_ops_skips_non_sync_target_extensions() -> ::anyhow::Result<()> {
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        std::fs::write(dir.join("a.md"), "content")?;
+        for kind in [
+            ::notify::EventKind::Create(::notify::event::CreateKind::File),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Data(
+                ::notify::event::DataChange::Any,
+            )),
+            ::notify::EventKind::Remove(::notify::event::RemoveKind::File),
+        ] {
+            assert_eq!(
+                to_ops(&dir, &event(kind, dir.join("a.md"))),
+                vec![],
+                "{kind:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_to_ops_skips_unreadable_files() -> ::anyhow::Result<()> {
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        // Removed before the event is handled.
+        let kind = ::notify::EventKind::Create(::notify::event::CreateKind::File);
+        assert_eq!(to_ops(&dir, &event(kind, dir.join("a.js"))), vec![]);
+        // Not valid UTF-8.
+        std::fs::write(dir.join("b.js"), [0xff, 0xfe])?;
+        assert_eq!(to_ops(&dir, &event(kind, dir.join("b.js"))), vec![]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_to_ops_ignored_kinds() -> ::anyhow::Result<()> {
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        std::fs::write(dir.join("a.js"), "content")?;
+        for kind in [
+            ::notify::EventKind::Any,
+            ::notify::EventKind::Other,
+            ::notify::EventKind::Access(::notify::event::AccessKind::Any),
+            ::notify::EventKind::Create(::notify::event::CreateKind::Any),
+            ::notify::EventKind::Create(::notify::event::CreateKind::Folder),
+            ::notify::EventKind::Create(::notify::event::CreateKind::Other),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Any),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Other),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Metadata(
+                ::notify::event::MetadataKind::Any,
+            )),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Name(
+                ::notify::event::RenameMode::Any,
+            )),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Name(
+                ::notify::event::RenameMode::Both,
+            )),
+            ::notify::EventKind::Modify(::notify::event::ModifyKind::Name(
+                ::notify::event::RenameMode::Other,
+            )),
+            ::notify::EventKind::Remove(::notify::event::RemoveKind::Any),
+            ::notify::EventKind::Remove(::notify::event::RemoveKind::Folder),
+            ::notify::EventKind::Remove(::notify::event::RemoveKind::Other),
+        ] {
+            assert_eq!(
+                to_ops(&dir, &event(kind, dir.join("a.js"))),
+                vec![],
+                "{kind:?}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

@@ -603,9 +603,280 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_id() -> anyhow::Result<()> {
+    fn test_id() -> ::anyhow::Result<()> {
         assert_eq!(::serde_json::to_string(&Id(1))?, "1");
         assert_eq!(::serde_json::from_str::<Id>("1")?, Id(1));
+        Ok(())
+    }
+
+    type ServerRx = ::tokio::sync::mpsc::UnboundedReceiver<::axum::extract::ws::Message>;
+    type ServerTx =
+        ::tokio::sync::mpsc::UnboundedSender<Result<::axum::extract::ws::Message, ::axum::Error>>;
+
+    /// Returns a client connected to an in-memory server.
+    ///
+    /// The server receives requests from `ServerRx` and sends responses with `ServerTx`.
+    /// Dropping `ServerTx` closes the connection.
+    fn connect() -> (ApiClient, ServerRx, ServerTx) {
+        let (sink_tx, sink_rx) = ::tokio::sync::mpsc::unbounded_channel();
+        let (stream_tx, stream_rx) = ::tokio::sync::mpsc::unbounded_channel();
+        let sink = ::futures_util::sink::unfold(
+            sink_tx,
+            |sink_tx: ::tokio::sync::mpsc::UnboundedSender<::axum::extract::ws::Message>,
+             message| async move {
+                sink_tx.send(message).map_err(::axum::Error::new)?;
+                Ok::<_, ::axum::Error>(sink_tx)
+            },
+        );
+        let stream = Box::pin(::futures_util::stream::unfold(
+            stream_rx,
+            |mut stream_rx| async move { stream_rx.recv().await.map(|it| (it, stream_rx)) },
+        ));
+        (ApiClient::from_parts(sink, stream), sink_rx, stream_tx)
+    }
+
+    async fn recv_request(server_rx: &mut ServerRx) -> ::anyhow::Result<::serde_json::Value> {
+        match server_rx.recv().await {
+            None => ::anyhow::bail!("client sink closed"),
+            Some(::axum::extract::ws::Message::Text(text)) => {
+                Ok(::serde_json::from_str(text.as_str())?)
+            }
+            Some(
+                message @ (::axum::extract::ws::Message::Binary(_)
+                | ::axum::extract::ws::Message::Ping(_)
+                | ::axum::extract::ws::Message::Pong(_)
+                | ::axum::extract::ws::Message::Close(_)),
+            ) => ::anyhow::bail!("unexpected message: {message:?}"),
+        }
+    }
+
+    fn send_message(
+        server_tx: &ServerTx,
+        message: ::axum::extract::ws::Message,
+    ) -> ::anyhow::Result<()> {
+        server_tx
+            .send(Ok(message))
+            .map_err(|_| ::anyhow::anyhow!("client stream closed"))
+    }
+
+    fn send_response(server_tx: &ServerTx, response: ::serde_json::Value) -> ::anyhow::Result<()> {
+        send_message(
+            server_tx,
+            ::axum::extract::ws::Message::Text(response.to_string().into()),
+        )
+    }
+
+    /// Returns the error of a call that is expected to fail.
+    fn call_err<T>(
+        result: Result<T, Box<dyn std::error::Error + Send + Sync>>,
+    ) -> ::anyhow::Result<Box<dyn std::error::Error + Send + Sync>> {
+        match result {
+            Ok(_) => ::anyhow::bail!("expected an error, but the call succeeded"),
+            Err(e) => Ok(e),
+        }
+    }
+
+    // In the following tests, the client side and the server side run with `try_join!`.
+    // The client side never fails so that the test can inspect the result of the call.
+    // When the server side fails, `try_join!` cancels the call instead of waiting forever.
+
+    #[tokio::test]
+    async fn test_call_ok() -> ::anyhow::Result<()> {
+        let (client, mut server_rx, server_tx) = connect();
+        let (result, request) = ::tokio::try_join!(
+            async {
+                ::anyhow::Ok(
+                    client
+                        .call(PushFile {
+                            filename: "a.js".to_string(),
+                            content: "content".to_string(),
+                            server: "home".to_string(),
+                        })
+                        .await,
+                )
+            },
+            async {
+                let request = recv_request(&mut server_rx).await?;
+                send_response(
+                    &server_tx,
+                    ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": "OK"}),
+                )?;
+                ::anyhow::Ok(request)
+            }
+        )?;
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "pushFile",
+                "params": {"filename": "a.js", "content": "content", "server": "home"},
+            })
+        );
+        assert_eq!(result.map_err(|e| ::anyhow::anyhow!(e))?.0, "OK");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_call_without_params() -> ::anyhow::Result<()> {
+        let (client, mut server_rx, server_tx) = connect();
+        let (result, request) = ::tokio::try_join!(
+            async { ::anyhow::Ok(client.call(GetDefinitionFile).await) },
+            async {
+                let request = recv_request(&mut server_rx).await?;
+                send_response(
+                    &server_tx,
+                    ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": "d.ts"}),
+                )?;
+                ::anyhow::Ok(request)
+            }
+        )?;
+        // `params` is not checked: it is currently sent as `null`.
+        assert_eq!(request["jsonrpc"], "2.0");
+        assert_eq!(request["id"], 1);
+        assert_eq!(request["method"], "getDefinitionFile");
+        assert_eq!(result.map_err(|e| ::anyhow::anyhow!(e))?.0, "d.ts");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_call_error_response() -> ::anyhow::Result<()> {
+        let (client, mut server_rx, server_tx) = connect();
+        let (result, ()) = ::tokio::try_join!(
+            async {
+                ::anyhow::Ok(
+                    client
+                        .call(GetFile {
+                            filename: "a.js".to_string(),
+                            server: "home".to_string(),
+                        })
+                        .await,
+                )
+            },
+            async {
+                let request = recv_request(&mut server_rx).await?;
+                send_response(
+                    &server_tx,
+                    ::serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "error": {"code": -32000, "message": "file not found"},
+                    }),
+                )
+            }
+        )?;
+        let e = call_err(result)?;
+        assert!(e.to_string().contains("file not found"), "{e}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_call_invalid_responses() -> ::anyhow::Result<()> {
+        for response in [
+            // Wrong version.
+            ::serde_json::json!({"jsonrpc": "1.0", "id": 1, "result": "OK"}),
+            // Neither result nor error.
+            ::serde_json::json!({"jsonrpc": "2.0", "id": 1}),
+            // Both result and error.
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": "OK",
+                "error": {"code": -32000, "message": "error"},
+            }),
+            // Result of an unexpected type.
+            ::serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": 1}),
+        ] {
+            let (client, mut server_rx, server_tx) = connect();
+            let (result, ()) = ::tokio::try_join!(
+                async { ::anyhow::Ok(client.call(GetDefinitionFile).await) },
+                async {
+                    recv_request(&mut server_rx).await?;
+                    send_response(&server_tx, response.clone())
+                }
+            )?;
+            assert!(result.is_err(), "{response}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_call_responses_out_of_order() -> ::anyhow::Result<()> {
+        let (client, mut server_rx, server_tx) = connect();
+        let (result1, result2, ()) = ::tokio::try_join!(
+            async { ::anyhow::Ok(client.call(GetDefinitionFile).await) },
+            async { ::anyhow::Ok(client.call(GetDefinitionFile).await) },
+            async {
+                let request1 = recv_request(&mut server_rx).await?;
+                let request2 = recv_request(&mut server_rx).await?;
+                for request in [request2, request1] {
+                    let id = request["id"].clone();
+                    send_response(
+                        &server_tx,
+                        ::serde_json::json!({"jsonrpc": "2.0", "id": id, "result": format!("result{id}")}),
+                    )?;
+                }
+                ::anyhow::Ok(())
+            }
+        )?;
+        assert_eq!(result1.map_err(|e| ::anyhow::anyhow!(e))?.0, "result1");
+        assert_eq!(result2.map_err(|e| ::anyhow::anyhow!(e))?.0, "result2");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_call_skips_unrelated_messages() -> ::anyhow::Result<()> {
+        let (client, mut server_rx, server_tx) = connect();
+        let (result, ()) = ::tokio::try_join!(
+            async { ::anyhow::Ok(client.call(GetDefinitionFile).await) },
+            async {
+                let request = recv_request(&mut server_rx).await?;
+                for message in [
+                    ::axum::extract::ws::Message::Ping(Default::default()),
+                    ::axum::extract::ws::Message::Binary(Default::default()),
+                    ::axum::extract::ws::Message::Text("not json".into()),
+                ] {
+                    send_message(&server_tx, message)?;
+                }
+                // Unknown id.
+                send_response(
+                    &server_tx,
+                    ::serde_json::json!({"jsonrpc": "2.0", "id": 999, "result": "unknown"}),
+                )?;
+                send_response(
+                    &server_tx,
+                    ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": "OK"}),
+                )
+            }
+        )?;
+        assert_eq!(result.map_err(|e| ::anyhow::anyhow!(e))?.0, "OK");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_call_disconnected_while_waiting() -> ::anyhow::Result<()> {
+        let (client, mut server_rx, server_tx) = connect();
+        let (result, ()) = ::tokio::try_join!(
+            async { ::anyhow::Ok(client.call(GetDefinitionFile).await) },
+            async move {
+                recv_request(&mut server_rx).await?;
+                drop(server_tx);
+                ::anyhow::Ok(())
+            }
+        )?;
+        let e = call_err(result)?;
+        assert_eq!(e.to_string(), "disconnected");
+        client.closed().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_call_after_closed() -> ::anyhow::Result<()> {
+        let (client, _server_rx, server_tx) = connect();
+        send_message(&server_tx, ::axum::extract::ws::Message::Close(None))?;
+        client.closed().await;
+        let e = call_err(client.call(GetDefinitionFile).await)?;
+        assert_eq!(e.to_string(), "disconnected");
         Ok(())
     }
 }
