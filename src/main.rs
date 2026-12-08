@@ -341,93 +341,38 @@ enum Op {
 
 /// Converts a file system event into operations on the remote.
 fn to_ops(dir: &std::path::Path, event: &::notify::Event) -> Vec<Op> {
-    let mut ops = vec![];
     match event.kind {
         ::notify::EventKind::Any | ::notify::EventKind::Access(_) | ::notify::EventKind::Other => {
             // do nothing
+            vec![]
         }
         ::notify::EventKind::Create(create_kind) => match create_kind {
             ::notify::event::CreateKind::Any
             | ::notify::event::CreateKind::Folder
             | ::notify::event::CreateKind::Other => {
                 // do nothing
+                vec![]
             }
-            ::notify::event::CreateKind::File => {
-                for path in &event.paths {
-                    match to_sync_target_filename(dir, path) {
-                        None => {
-                            // do nothing
-                        }
-                        Some(filename) => match std::fs::read_to_string(path) {
-                            Err(e) => {
-                                eprintln!("{:?} read failed (skipped): {}", path, e);
-                            }
-                            Ok(content) => {
-                                ops.push(Op::Push(filename, content));
-                            }
-                        },
-                    }
-                }
-            }
+            ::notify::event::CreateKind::File => to_push_ops(dir, &event.paths),
         },
         ::notify::EventKind::Modify(modify_kind) => match modify_kind {
             ::notify::event::ModifyKind::Any | ::notify::event::ModifyKind::Other => {
                 // do nothing
+                vec![]
             }
-            ::notify::event::ModifyKind::Data(_) => {
-                for path in &event.paths {
-                    match to_sync_target_filename(dir, path) {
-                        None => {
-                            // do nothing
-                        }
-                        Some(filename) => match std::fs::read_to_string(path) {
-                            Err(e) => {
-                                eprintln!("{:?} read failed (skipped): {}", path, e);
-                            }
-                            Ok(content) => {
-                                ops.push(Op::Push(filename, content));
-                            }
-                        },
-                    }
-                }
-            }
+            ::notify::event::ModifyKind::Data(_) => to_push_ops(dir, &event.paths),
             ::notify::event::ModifyKind::Metadata(_) => {
                 // TODO
+                vec![]
             }
             ::notify::event::ModifyKind::Name(rename_mode) => match rename_mode {
-                ::notify::event::RenameMode::To => {
-                    for path in &event.paths {
-                        match to_sync_target_filename(dir, path) {
-                            None => {
-                                // do nothing
-                            }
-                            Some(filename) => match std::fs::read_to_string(path) {
-                                Err(e) => {
-                                    eprintln!("{:?} read failed (skipped): {}", path, e);
-                                }
-                                Ok(content) => {
-                                    ops.push(Op::Push(filename, content));
-                                }
-                            },
-                        }
-                    }
-                }
-                ::notify::event::RenameMode::From => {
-                    for path in &event.paths {
-                        match to_sync_target_filename(dir, path) {
-                            None => {
-                                // do nothing
-                            }
-                            Some(filename) => {
-                                ops.push(Op::Delete(filename));
-                            }
-                        }
-                    }
-                }
+                ::notify::event::RenameMode::To => to_push_ops(dir, &event.paths),
+                ::notify::event::RenameMode::From => to_delete_ops(dir, &event.paths),
                 ::notify::event::RenameMode::Any
                 | ::notify::event::RenameMode::Both
                 | ::notify::event::RenameMode::Other => {
                     // do nothing
+                    vec![]
                 }
             },
         },
@@ -436,22 +381,43 @@ fn to_ops(dir: &std::path::Path, event: &::notify::Event) -> Vec<Op> {
             | ::notify::event::RemoveKind::Folder
             | ::notify::event::RemoveKind::Other => {
                 // do nothing
+                vec![]
             }
-            ::notify::event::RemoveKind::File => {
-                for path in &event.paths {
-                    match to_sync_target_filename(dir, path) {
-                        None => {
-                            // do nothing
-                        }
-                        Some(filename) => {
-                            ops.push(Op::Delete(filename));
-                        }
-                    }
-                }
-            }
+            ::notify::event::RemoveKind::File => to_delete_ops(dir, &event.paths),
         },
     }
+}
+
+/// Returns `Op::Push` with the current content for each sync target in `paths`.
+///
+/// Files that cannot be read (e.g. already removed) are skipped.
+fn to_push_ops(dir: &std::path::Path, paths: &[std::path::PathBuf]) -> Vec<Op> {
+    let mut ops = vec![];
+    for path in paths {
+        match to_sync_target_filename(dir, path) {
+            None => {
+                // do nothing
+            }
+            Some(filename) => match std::fs::read_to_string(path) {
+                Err(e) => {
+                    eprintln!("{:?} read failed (skipped): {}", path, e);
+                }
+                Ok(content) => {
+                    ops.push(Op::Push(filename, content));
+                }
+            },
+        }
+    }
     ops
+}
+
+/// Returns `Op::Delete` for each sync target in `paths`.
+fn to_delete_ops(dir: &std::path::Path, paths: &[std::path::PathBuf]) -> Vec<Op> {
+    paths
+        .iter()
+        .filter_map(|path| to_sync_target_filename(dir, path))
+        .map(Op::Delete)
+        .collect()
 }
 
 /// Returns `true` if `path` has an extension accepted by Bitburner.
