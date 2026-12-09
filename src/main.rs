@@ -37,7 +37,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     // bbb upload   --port 37601 (local -> remote (bitburner))
 
     // Subscribe before the initial sync so that changes made during it are not missed.
-    let mut rx = state.tx.subscribe();
+    let rx = state.tx.subscribe();
     let client = ApiClient::new(socket);
 
     let current_remote_files = match fetch_remote_files(&client).await {
@@ -48,7 +48,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
         Ok(files) => files,
     };
 
-    let mut current_local_files = match read_dir_recursive(&state.dir) {
+    let current_local_files = match read_dir_recursive(&state.dir) {
         Err(e) => {
             eprintln!("initial sync failed (disconnecting): {}", e);
             return;
@@ -70,6 +70,16 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     //     current_local_files.insert(remote_filename.clone(), remote_content.clone());
     // }
 
+    watch_loop(&client, &state.dir, rx, current_local_files).await;
+}
+
+/// Pushes local changes to the remote until the connection is closed.
+async fn watch_loop(
+    client: &ApiClient,
+    dir: &std::path::Path,
+    mut rx: ::tokio::sync::broadcast::Receiver<::notify::Event>,
+    mut current_local_files: BTreeMap<String, String>,
+) {
     loop {
         // Wait for either a file system event or the connection to be closed.
         // Both `broadcast::Receiver::recv` and `ApiClient::closed` are cancel-safe.
@@ -88,7 +98,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                 break;
             }
         };
-        let ops = to_ops(&state.dir, &event);
+        let ops = to_ops(dir, &event);
 
         for op in ops {
             match &op {
@@ -99,7 +109,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
                     current_local_files.insert(filename.clone(), content.clone());
                 }
             }
-            apply_op(&client, op).await;
+            apply_op(client, op).await;
         }
     }
 }
