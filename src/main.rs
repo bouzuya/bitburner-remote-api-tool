@@ -40,23 +40,13 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     let mut rx = state.tx.subscribe();
     let client = ApiClient::new(socket);
 
-    let GetAllFilesResult(files) = match client
-        .call(GetAllFiles {
-            server: "home".to_string(),
-        })
-        .await
-    {
+    let current_remote_files = match fetch_remote_files(&client).await {
         Err(e) => {
             eprintln!("initial sync failed (disconnecting): {}", e);
             return;
         }
-        Ok(result) => result,
+        Ok(files) => files,
     };
-
-    let current_remote_files = files
-        .into_iter()
-        .map(|it| (it.filename, it.content))
-        .collect::<BTreeMap<String, String>>();
 
     let mut current_local_files = match read_dir_recursive(&state.dir) {
         Err(e) => {
@@ -66,20 +56,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
         Ok(entries) => entries.into_iter().collect::<BTreeMap<String, String>>(),
     };
 
-    let Diff {
-        differ,
-        local_only,
-        remote_only,
-    } = diff(&current_local_files, &current_remote_files);
-    for filename in &differ {
-        println!("{:?} (local != remote)", filename);
-    }
-    for filename in &local_only {
-        println!("{:?} (remote none)", filename);
-    }
-    for filename in &remote_only {
-        println!("(local none) {:?}", filename);
-    }
+    print_diff(&diff(&current_local_files, &current_remote_files));
 
     // download
     // for (remote_filename, remote_content) in &current_remote_files {
@@ -124,6 +101,33 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
             }
             apply_op(&client, op).await;
         }
+    }
+}
+
+/// Fetches all files on the remote, keyed by filename.
+async fn fetch_remote_files(
+    client: &ApiClient,
+) -> Result<BTreeMap<String, String>, Box<dyn std::error::Error + Send + Sync>> {
+    let GetAllFilesResult(files) = client
+        .call(GetAllFiles {
+            server: "home".to_string(),
+        })
+        .await?;
+    Ok(files
+        .into_iter()
+        .map(|it| (it.filename, it.content))
+        .collect())
+}
+
+fn print_diff(diff: &Diff) {
+    for filename in &diff.differ {
+        println!("{:?} (local != remote)", filename);
+    }
+    for filename in &diff.local_only {
+        println!("{:?} (remote none)", filename);
+    }
+    for filename in &diff.remote_only {
+        println!("(local none) {:?}", filename);
     }
 }
 
