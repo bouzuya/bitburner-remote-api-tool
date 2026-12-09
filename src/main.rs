@@ -114,38 +114,49 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
         let ops = to_ops(&state.dir, &event);
 
         for op in ops {
-            match op {
+            match &op {
                 Op::Delete(filename) => {
-                    current_local_files.remove(&filename);
-                    match client
-                        .call(DeleteFile {
-                            filename: filename.clone(),
-                            server: "home".to_string(),
-                        })
-                        .await
-                    {
-                        Ok(_) => {
-                            println!("{:?} (remote deleted)", filename);
-                        }
-                        Err(e) => println!("Error deleting file: {:?}", e),
-                    }
+                    current_local_files.remove(filename);
                 }
                 Op::Push(filename, content) => {
                     current_local_files.insert(filename.clone(), content.clone());
-                    match client
-                        .call(PushFile {
-                            filename: filename.clone(),
-                            content,
-                            server: "home".to_string(),
-                        })
-                        .await
-                    {
-                        Ok(_) => {
-                            println!("{:?} (remote pushed)", filename);
-                        }
-                        Err(e) => eprintln!("Failed to push file: {}", e),
-                    }
                 }
+            }
+            apply_op(&client, op).await;
+        }
+    }
+}
+
+/// Applies `op` to the remote. Errors are logged and not returned.
+async fn apply_op(client: &ApiClient, op: Op) {
+    match op {
+        Op::Delete(filename) => {
+            match client
+                .call(DeleteFile {
+                    filename: filename.clone(),
+                    server: "home".to_string(),
+                })
+                .await
+            {
+                Ok(_) => {
+                    println!("{:?} (remote deleted)", filename);
+                }
+                Err(e) => println!("Error deleting file: {:?}", e),
+            }
+        }
+        Op::Push(filename, content) => {
+            match client
+                .call(PushFile {
+                    filename: filename.clone(),
+                    content,
+                    server: "home".to_string(),
+                })
+                .await
+            {
+                Ok(_) => {
+                    println!("{:?} (remote pushed)", filename);
+                }
+                Err(e) => eprintln!("Failed to push file: {}", e),
             }
         }
     }
