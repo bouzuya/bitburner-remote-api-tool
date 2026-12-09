@@ -66,23 +66,19 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
         Ok(entries) => entries.into_iter().collect::<BTreeMap<String, String>>(),
     };
 
-    for (local_filename, local_content) in &current_local_files {
-        match current_remote_files.get(local_filename) {
-            None => println!("{:?} (remote none)", local_filename),
-            Some(remote_content) => {
-                if local_content != remote_content {
-                    println!("{:?} (local != remote)", local_filename);
-                }
-            }
-        }
+    let Diff {
+        differ,
+        local_only,
+        remote_only,
+    } = diff(&current_local_files, &current_remote_files);
+    for filename in &differ {
+        println!("{:?} (local != remote)", filename);
     }
-    for (remote_filename, _) in &current_remote_files {
-        match current_local_files.get(remote_filename) {
-            None => println!("(local none) {:?}", remote_filename),
-            Some(_) => {
-                // do nothing
-            }
-        }
+    for filename in &local_only {
+        println!("{:?} (remote none)", filename);
+    }
+    for filename in &remote_only {
+        println!("(local none) {:?}", filename);
     }
 
     // download
@@ -420,6 +416,43 @@ fn to_delete_ops(dir: &std::path::Path, paths: &[std::path::PathBuf]) -> Vec<Op>
         .collect()
 }
 
+/// Differences between local and remote files. Each list is sorted by filename.
+#[derive(Debug, PartialEq)]
+struct Diff {
+    /// Files that exist on both sides with different contents.
+    differ: Vec<String>,
+    /// Files that exist only on the local side.
+    local_only: Vec<String>,
+    /// Files that exist only on the remote side.
+    remote_only: Vec<String>,
+}
+
+/// Compares local and remote files, both keyed by filename.
+fn diff(local: &BTreeMap<String, String>, remote: &BTreeMap<String, String>) -> Diff {
+    let mut differ = vec![];
+    let mut local_only = vec![];
+    for (filename, local_content) in local {
+        match remote.get(filename) {
+            None => local_only.push(filename.clone()),
+            Some(remote_content) => {
+                if local_content != remote_content {
+                    differ.push(filename.clone());
+                }
+            }
+        }
+    }
+    let remote_only = remote
+        .keys()
+        .filter(|filename| !local.contains_key(*filename))
+        .cloned()
+        .collect();
+    Diff {
+        differ,
+        local_only,
+        remote_only,
+    }
+}
+
 /// Returns `true` if `path` has an extension accepted by Bitburner.
 fn has_sync_target_extension(path: &std::path::Path) -> bool {
     // Extensions accepted by Bitburner (see `validScriptExtensions` and `validTextExtensions` in bitburner-src).
@@ -692,6 +725,44 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn test_diff() {
+        let files = |entries: &[(&str, &str)]| {
+            entries
+                .iter()
+                .map(|(filename, content)| (filename.to_string(), content.to_string()))
+                .collect::<BTreeMap<String, String>>()
+        };
+        let local = files(&[
+            ("b.js", "b"),
+            ("c.js", "c-local"),
+            ("d.js", "d"),
+            ("a.js", "a"),
+        ]);
+        let remote = files(&[
+            ("c.js", "c-remote"),
+            ("d.js", "d"),
+            ("f.js", "f"),
+            ("e.js", "e"),
+        ]);
+        assert_eq!(
+            diff(&local, &remote),
+            Diff {
+                differ: vec!["c.js".to_string()],
+                local_only: vec!["a.js".to_string(), "b.js".to_string()],
+                remote_only: vec!["e.js".to_string(), "f.js".to_string()],
+            }
+        );
+        assert_eq!(
+            diff(&local, &local),
+            Diff {
+                differ: vec![],
+                local_only: vec![],
+                remote_only: vec![],
+            }
+        );
     }
 
     #[test]
