@@ -19,6 +19,8 @@ use self::api_client::PushFile;
 
 #[derive(Clone)]
 struct AppState {
+    /// The current connection. `None` while Bitburner is not connected.
+    client: ::tokio::sync::watch::Sender<Option<std::sync::Arc<ApiClient>>>,
     /// Canonicalized directory to watch and sync.
     dir: std::path::PathBuf,
     tx: ::tokio::sync::broadcast::Sender<::notify::Event>,
@@ -38,7 +40,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
 
     // Subscribe before the initial sync so that changes made during it are not missed.
     let rx = state.tx.subscribe();
-    let client = ApiClient::new(socket);
+    let client = std::sync::Arc::new(ApiClient::new(socket));
 
     let current_remote_files = match fetch_remote_files(&client).await {
         Err(e) => {
@@ -70,7 +72,19 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     //     current_local_files.insert(remote_filename.clone(), remote_content.clone());
     // }
 
+    state.client.send_replace(Some(client.clone()));
     watch_loop(&client, &state.dir, rx, current_local_files).await;
+    state.client.send_if_modified(|current| match current {
+        None => false,
+        Some(current_client) => match std::sync::Arc::ptr_eq(current_client, &client) {
+            // A newer connection has replaced this one.
+            false => false,
+            true => {
+                *current = None;
+                true
+            }
+        },
+    });
 }
 
 /// Pushes local changes to the remote until the connection is closed.
@@ -347,7 +361,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     watcher.watch(&dir, ::notify::RecursiveMode::Recursive)?;
     println!("watching {:?}", dir);
 
-    let router = router().with_state(AppState { dir, tx });
+    let (client, _) = ::tokio::sync::watch::channel(None);
+    let router = router().with_state(AppState { client, dir, tx });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
     println!("listening on {}", listener.local_addr()?);
     ::axum::serve(listener, router).await?;
