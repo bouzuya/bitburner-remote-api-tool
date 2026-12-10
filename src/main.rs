@@ -85,24 +85,46 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     });
 }
 
+/// Instructions to `watch_loop`.
+#[derive(Debug)]
+#[expect(dead_code, reason = "no frontend sends commands yet")]
+enum Command {
+    /// Turns auto-push on or off.
+    SetAutoPush(bool),
+}
+
 /// Pushes local changes to the current connection while `auto_push` is on.
 ///
 /// Changes made while auto-push is off or Bitburner is not connected are not pushed.
+/// Stops when all senders of `command_rx` are dropped.
 async fn watch_loop(
     dir: std::path::PathBuf,
     mut rx: ::tokio::sync::broadcast::Receiver<::notify::Event>,
     client_rx: ::tokio::sync::watch::Receiver<Option<std::sync::Arc<ApiClient>>>,
-    auto_push: bool,
+    mut command_rx: ::tokio::sync::mpsc::Receiver<Command>,
+    mut auto_push: bool,
 ) {
+    print_auto_push(auto_push);
     loop {
-        let event = match rx.recv().await {
-            Ok(event) => event,
-            Err(::tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                // TODO: resync all files
-                eprintln!("{} file system events skipped (lagged)", skipped);
-                continue;
-            }
-            Err(::tokio::sync::broadcast::error::RecvError::Closed) => break,
+        // Both `broadcast::Receiver::recv` and `mpsc::Receiver::recv` are cancel-safe.
+        let event = ::tokio::select! {
+            event_result = rx.recv() => match event_result {
+                Ok(event) => event,
+                Err(::tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    // TODO: resync all files
+                    eprintln!("{} file system events skipped (lagged)", skipped);
+                    continue;
+                }
+                Err(::tokio::sync::broadcast::error::RecvError::Closed) => break,
+            },
+            command = command_rx.recv() => match command {
+                None => break,
+                Some(Command::SetAutoPush(value)) => {
+                    auto_push = value;
+                    print_auto_push(auto_push);
+                    continue;
+                }
+            },
         };
         match auto_push {
             false => {
@@ -124,6 +146,16 @@ async fn watch_loop(
             }
         }
     }
+}
+
+fn print_auto_push(auto_push: bool) {
+    println!(
+        "auto-push: {}",
+        match auto_push {
+            false => "off",
+            true => "on",
+        }
+    );
 }
 
 /// Fetches all files on the remote, keyed by filename.
@@ -363,18 +395,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("watching {:?}", dir);
 
     let (client, client_rx) = ::tokio::sync::watch::channel(None);
-    ::tokio::spawn(watch_loop(dir.clone(), rx, client_rx, args.auto_push));
-    println!(
-        "auto-push: {}",
-        match args.auto_push {
-            false => "off",
-            true => "on",
-        }
-    );
+    // Keep `command_tx` until the server stops, or `watch_loop` stops.
+    let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(16);
+    ::tokio::spawn(watch_loop(
+        dir.clone(),
+        rx,
+        client_rx,
+        command_rx,
+        args.auto_push,
+    ));
     let router = router().with_state(AppState { client, dir });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
     println!("listening on {}", listener.local_addr()?);
     ::axum::serve(listener, router).await?;
+    drop(command_tx);
     Ok(())
 }
 
