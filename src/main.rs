@@ -73,7 +73,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     // }
 
     state.client.send_replace(Some(client.clone()));
-    watch_loop(&client, &state.dir, rx, current_local_files).await;
+    watch_loop(&client, &state.dir, rx).await;
     state.client.send_if_modified(|current| match current {
         None => false,
         Some(current_client) => match std::sync::Arc::ptr_eq(current_client, &client) {
@@ -92,7 +92,6 @@ async fn watch_loop(
     client: &ApiClient,
     dir: &std::path::Path,
     mut rx: ::tokio::sync::broadcast::Receiver<::notify::Event>,
-    mut current_local_files: BTreeMap<String, String>,
 ) {
     loop {
         // Wait for either a file system event or the connection to be closed.
@@ -115,14 +114,6 @@ async fn watch_loop(
         let ops = to_ops(dir, &event);
 
         for op in ops {
-            match &op {
-                Op::Delete(filename) => {
-                    current_local_files.remove(filename);
-                }
-                Op::Push(filename, content) => {
-                    current_local_files.insert(filename.clone(), content.clone());
-                }
-            }
             apply_op(client, op).await;
         }
     }
