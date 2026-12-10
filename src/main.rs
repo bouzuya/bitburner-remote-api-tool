@@ -23,7 +23,6 @@ struct AppState {
     client: ::tokio::sync::watch::Sender<Option<std::sync::Arc<ApiClient>>>,
     /// Canonicalized directory to watch and sync.
     dir: std::path::PathBuf,
-    tx: ::tokio::sync::broadcast::Sender<::notify::Event>,
 }
 
 async fn handler(
@@ -38,8 +37,6 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     // bbb download --port 37601 (remote (bitburner) -> local)
     // bbb upload   --port 37601 (local -> remote (bitburner))
 
-    // Subscribe before the initial sync so that changes made during it are not missed.
-    let rx = state.tx.subscribe();
     let client = std::sync::Arc::new(ApiClient::new(socket));
 
     let current_remote_files = match fetch_remote_files(&client).await {
@@ -73,7 +70,8 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     // }
 
     state.client.send_replace(Some(client.clone()));
-    watch_loop(&client, &state.dir, rx).await;
+    client.closed().await;
+    println!("disconnected");
     state.client.send_if_modified(|current| match current {
         None => false,
         Some(current_client) => match std::sync::Arc::ptr_eq(current_client, &client) {
@@ -87,34 +85,35 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     });
 }
 
-/// Pushes local changes to the remote until the connection is closed.
+/// Pushes local changes to the current connection.
+///
+/// Changes made while Bitburner is not connected are not pushed.
 async fn watch_loop(
-    client: &ApiClient,
-    dir: &std::path::Path,
+    dir: std::path::PathBuf,
     mut rx: ::tokio::sync::broadcast::Receiver<::notify::Event>,
+    client_rx: ::tokio::sync::watch::Receiver<Option<std::sync::Arc<ApiClient>>>,
 ) {
     loop {
-        // Wait for either a file system event or the connection to be closed.
-        // Both `broadcast::Receiver::recv` and `ApiClient::closed` are cancel-safe.
-        let event = ::tokio::select! {
-            event_result = rx.recv() => match event_result {
-                Ok(event) => event,
-                Err(::tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    // TODO: resync all files
-                    eprintln!("{} file system events skipped (lagged)", skipped);
-                    continue;
-                }
-                Err(::tokio::sync::broadcast::error::RecvError::Closed) => break,
-            },
-            _ = client.closed() => {
-                println!("disconnected");
-                break;
+        let event = match rx.recv().await {
+            Ok(event) => event,
+            Err(::tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                // TODO: resync all files
+                eprintln!("{} file system events skipped (lagged)", skipped);
+                continue;
             }
+            Err(::tokio::sync::broadcast::error::RecvError::Closed) => break,
         };
-        let ops = to_ops(dir, &event);
-
-        for op in ops {
-            apply_op(client, op).await;
+        // Clone so that the lock of `client_rx` is not held across `.await`.
+        let client = client_rx.borrow().clone();
+        match client {
+            None => {
+                // do nothing (not connected)
+            }
+            Some(client) => {
+                for op in to_ops(&dir, &event) {
+                    apply_op(&client, op).await;
+                }
+            }
         }
     }
 }
@@ -337,14 +336,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Canonicalize so that it matches the (absolute) paths in file system events.
     let dir = args.dir.canonicalize()?;
 
-    let (tx, _) = ::tokio::sync::broadcast::channel::<::notify::Event>(256);
+    let (tx, rx) = ::tokio::sync::broadcast::channel::<::notify::Event>(256);
 
     let watcher_tx = tx.clone();
     let mut watcher =
         ::notify::recommended_watcher(move |res: ::notify::Result<::notify::Event>| match res {
             Ok(event) => {
-                // `send` fails only when there are no subscribers (no connections).
-                // Events are dropped in that case; the initial sync on connect covers them.
+                // `send` fails only when there are no subscribers (`watch_loop` has stopped).
                 let _ = watcher_tx.send(event);
             }
             Err(e) => eprintln!("watch error: {:?}", e),
@@ -352,8 +350,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     watcher.watch(&dir, ::notify::RecursiveMode::Recursive)?;
     println!("watching {:?}", dir);
 
-    let (client, _) = ::tokio::sync::watch::channel(None);
-    let router = router().with_state(AppState { client, dir, tx });
+    let (client, client_rx) = ::tokio::sync::watch::channel(None);
+    ::tokio::spawn(watch_loop(dir.clone(), rx, client_rx));
+    let router = router().with_state(AppState { client, dir });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
     println!("listening on {}", listener.local_addr()?);
     ::axum::serve(listener, router).await?;
