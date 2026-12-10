@@ -598,26 +598,20 @@ pub trait Api<R: Into<Request>> {
     ) -> Result<Self::Response, Box<dyn std::error::Error + Send + Sync>>;
 }
 
+/// An in-memory server for testing code that uses `ApiClient`.
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
 
-    #[test]
-    fn test_id() -> ::anyhow::Result<()> {
-        assert_eq!(::serde_json::to_string(&Id(1))?, "1");
-        assert_eq!(::serde_json::from_str::<Id>("1")?, Id(1));
-        Ok(())
-    }
-
-    type ServerRx = ::tokio::sync::mpsc::UnboundedReceiver<::axum::extract::ws::Message>;
-    type ServerTx =
+    pub(crate) type ServerRx = ::tokio::sync::mpsc::UnboundedReceiver<::axum::extract::ws::Message>;
+    pub(crate) type ServerTx =
         ::tokio::sync::mpsc::UnboundedSender<Result<::axum::extract::ws::Message, ::axum::Error>>;
 
     /// Returns a client connected to an in-memory server.
     ///
     /// The server receives requests from `ServerRx` and sends responses with `ServerTx`.
     /// Dropping `ServerTx` closes the connection.
-    fn connect() -> (ApiClient, ServerRx, ServerTx) {
+    pub(crate) fn connect() -> (ApiClient, ServerRx, ServerTx) {
         let (sink_tx, sink_rx) = ::tokio::sync::mpsc::unbounded_channel();
         let (stream_tx, stream_rx) = ::tokio::sync::mpsc::unbounded_channel();
         let sink = ::futures_util::sink::unfold(
@@ -635,7 +629,9 @@ mod tests {
         (ApiClient::from_parts(sink, stream), sink_rx, stream_tx)
     }
 
-    async fn recv_request(server_rx: &mut ServerRx) -> ::anyhow::Result<::serde_json::Value> {
+    pub(crate) async fn recv_request(
+        server_rx: &mut ServerRx,
+    ) -> ::anyhow::Result<::serde_json::Value> {
         match server_rx.recv().await {
             None => ::anyhow::bail!("client sink closed"),
             Some(::axum::extract::ws::Message::Text(text)) => {
@@ -650,7 +646,7 @@ mod tests {
         }
     }
 
-    fn send_message(
+    pub(crate) fn send_message(
         server_tx: &ServerTx,
         message: ::axum::extract::ws::Message,
     ) -> ::anyhow::Result<()> {
@@ -659,11 +655,27 @@ mod tests {
             .map_err(|_| ::anyhow::anyhow!("client stream closed"))
     }
 
-    fn send_response(server_tx: &ServerTx, response: ::serde_json::Value) -> ::anyhow::Result<()> {
+    pub(crate) fn send_response(
+        server_tx: &ServerTx,
+        response: ::serde_json::Value,
+    ) -> ::anyhow::Result<()> {
         send_message(
             server_tx,
             ::axum::extract::ws::Message::Text(response.to_string().into()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+
+    #[test]
+    fn test_id() -> ::anyhow::Result<()> {
+        assert_eq!(::serde_json::to_string(&Id(1))?, "1");
+        assert_eq!(::serde_json::from_str::<Id>("1")?, Id(1));
+        Ok(())
     }
 
     /// Returns the error of a call that is expected to fail.
