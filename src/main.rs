@@ -85,13 +85,14 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     });
 }
 
-/// Pushes local changes to the current connection.
+/// Pushes local changes to the current connection while `auto_push` is on.
 ///
-/// Changes made while Bitburner is not connected are not pushed.
+/// Changes made while auto-push is off or Bitburner is not connected are not pushed.
 async fn watch_loop(
     dir: std::path::PathBuf,
     mut rx: ::tokio::sync::broadcast::Receiver<::notify::Event>,
     client_rx: ::tokio::sync::watch::Receiver<Option<std::sync::Arc<ApiClient>>>,
+    auto_push: bool,
 ) {
     loop {
         let event = match rx.recv().await {
@@ -103,15 +104,22 @@ async fn watch_loop(
             }
             Err(::tokio::sync::broadcast::error::RecvError::Closed) => break,
         };
-        // Clone so that the lock of `client_rx` is not held across `.await`.
-        let client = client_rx.borrow().clone();
-        match client {
-            None => {
-                // do nothing (not connected)
+        match auto_push {
+            false => {
+                // do nothing (auto-push is off)
             }
-            Some(client) => {
-                for op in to_ops(&dir, &event) {
-                    apply_op(&client, op).await;
+            true => {
+                // Clone so that the lock of `client_rx` is not held across `.await`.
+                let client = client_rx.borrow().clone();
+                match client {
+                    None => {
+                        // do nothing (not connected)
+                    }
+                    Some(client) => {
+                        for op in to_ops(&dir, &event) {
+                            apply_op(&client, op).await;
+                        }
+                    }
                 }
             }
         }
@@ -313,6 +321,10 @@ fn router() -> ::axum::Router<AppState> {
 
 #[derive(Debug, ::clap::Parser)]
 struct Args {
+    /// Push local changes to Bitburner automatically.
+    #[arg(long)]
+    auto_push: bool,
+
     /// Address to listen on. Use 0.0.0.0 to accept connections from other hosts.
     #[arg(long, default_value = "127.0.0.1")]
     host: std::net::IpAddr,
@@ -351,7 +363,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("watching {:?}", dir);
 
     let (client, client_rx) = ::tokio::sync::watch::channel(None);
-    ::tokio::spawn(watch_loop(dir.clone(), rx, client_rx));
+    ::tokio::spawn(watch_loop(dir.clone(), rx, client_rx, args.auto_push));
+    println!(
+        "auto-push: {}",
+        match args.auto_push {
+            false => "off",
+            true => "on",
+        }
+    );
     let router = router().with_state(AppState { client, dir });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
     println!("listening on {}", listener.local_addr()?);
