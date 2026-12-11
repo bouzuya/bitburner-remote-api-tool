@@ -77,7 +77,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
 
 /// Instructions to `watch_loop`.
 #[derive(Debug)]
-#[expect(dead_code, reason = "no frontend sends commands yet")]
+#[cfg_attr(not(test), expect(dead_code, reason = "no frontend sends commands yet"))]
 enum Command {
     /// Turns auto-push on or off.
     SetAutoPush(bool),
@@ -112,6 +112,25 @@ async fn watch_loop(
                 Some(Command::SetAutoPush(value)) => {
                     auto_push = value;
                     print_auto_push(auto_push);
+                    match auto_push {
+                        false => {
+                            // do nothing
+                        }
+                        true => {
+                            // Changes made while auto-push was off are not pushed. Show them instead.
+                            // Clone so that the lock of `client_rx` is not held across `.await`.
+                            let client = client_rx.borrow().clone();
+                            match client {
+                                None => {
+                                    // do nothing (not connected)
+                                }
+                                Some(client) => match fetch_diff(&dir, &client).await {
+                                    Err(e) => eprintln!("diff failed: {}", e),
+                                    Ok(diff) => print_diff(&diff),
+                                },
+                            }
+                        }
+                    }
                     continue;
                 }
             },
@@ -889,6 +908,61 @@ mod tests {
                 remote_only: vec!["c.js".to_string()],
             }
         );
+        Ok(())
+    }
+
+    /// Runs `watch_loop` connected to an in-memory server, sends `command`, and stops it.
+    ///
+    /// Returns the requests the server received. Requests to `getAllFiles` are answered with no files.
+    async fn run_watch_loop_with_command(
+        command: Command,
+    ) -> ::anyhow::Result<Vec<::serde_json::Value>> {
+        use self::api_client::test_support::*;
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        let (client, mut server_rx, server_tx) = connect();
+        let (_tx, rx) = ::tokio::sync::broadcast::channel(1);
+        let (client_tx, client_rx) =
+            ::tokio::sync::watch::channel(Some(std::sync::Arc::new(client)));
+        let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(1);
+        let handle = ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, false));
+        command_tx.send(command).await?;
+        // `watch_loop` stops after handling `command`, and then the client is dropped.
+        drop(command_tx);
+        drop(client_tx);
+        let mut requests = vec![];
+        while let Some(message) = server_rx.recv().await {
+            let request: ::serde_json::Value = match message {
+                ::axum::extract::ws::Message::Text(text) => ::serde_json::from_str(text.as_str())?,
+                message @ (::axum::extract::ws::Message::Binary(_)
+                | ::axum::extract::ws::Message::Ping(_)
+                | ::axum::extract::ws::Message::Pong(_)
+                | ::axum::extract::ws::Message::Close(_)) => {
+                    ::anyhow::bail!("unexpected message: {message:?}")
+                }
+            };
+            send_response(
+                &server_tx,
+                ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": []}),
+            )?;
+            requests.push(request);
+        }
+        handle.await?;
+        Ok(requests)
+    }
+
+    #[tokio::test]
+    async fn test_watch_loop_shows_diff_when_auto_push_turned_on() -> ::anyhow::Result<()> {
+        let requests = run_watch_loop_with_command(Command::SetAutoPush(true)).await?;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["method"], "getAllFiles");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_watch_loop_does_not_show_diff_when_auto_push_turned_off() -> ::anyhow::Result<()>
+    {
+        let requests = run_watch_loop_with_command(Command::SetAutoPush(false)).await?;
+        assert_eq!(requests, Vec::<::serde_json::Value>::new());
         Ok(())
     }
 
