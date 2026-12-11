@@ -39,23 +39,13 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
 
     let client = std::sync::Arc::new(ApiClient::new(socket));
 
-    let current_remote_files = match fetch_remote_files(&client).await {
+    match fetch_diff(&state.dir, &client).await {
         Err(e) => {
             eprintln!("initial sync failed (disconnecting): {}", e);
             return;
         }
-        Ok(files) => files,
-    };
-
-    let current_local_files = match read_dir_recursive(&state.dir) {
-        Err(e) => {
-            eprintln!("initial sync failed (disconnecting): {}", e);
-            return;
-        }
-        Ok(entries) => entries.into_iter().collect::<BTreeMap<String, String>>(),
-    };
-
-    print_diff(&diff(&current_local_files, &current_remote_files));
+        Ok(diff) => print_diff(&diff),
+    }
 
     // download
     // for (remote_filename, remote_content) in &current_remote_files {
@@ -171,6 +161,18 @@ async fn fetch_remote_files(
         .into_iter()
         .map(|it| (it.filename, it.content))
         .collect())
+}
+
+/// Compares the files in `dir` with the files on the remote.
+async fn fetch_diff(
+    dir: &std::path::Path,
+    client: &ApiClient,
+) -> Result<Diff, Box<dyn std::error::Error + Send + Sync>> {
+    let remote_files = fetch_remote_files(client).await?;
+    let local_files = read_dir_recursive(dir)?
+        .into_iter()
+        .collect::<BTreeMap<String, String>>();
+    Ok(diff(&local_files, &remote_files))
 }
 
 fn print_diff(diff: &Diff) {
@@ -846,6 +848,48 @@ mod tests {
                 remote_only: vec![],
             }
         );
+    }
+
+    #[tokio::test]
+    async fn test_fetch_diff() -> ::anyhow::Result<()> {
+        use self::api_client::test_support::*;
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        std::fs::write(dir.join("a.js"), "a")?;
+        std::fs::write(dir.join("b.js"), "b-local")?;
+        let (client, mut server_rx, server_tx) = connect();
+        let (diff, request) = ::tokio::try_join!(
+            async {
+                fetch_diff(&dir, &client)
+                    .await
+                    .map_err(|e| ::anyhow::anyhow!(e))
+            },
+            async {
+                let request = recv_request(&mut server_rx).await?;
+                send_response(
+                    &server_tx,
+                    ::serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "result": [
+                            {"filename": "b.js", "content": "b-remote"},
+                            {"filename": "c.js", "content": "c"},
+                        ],
+                    }),
+                )?;
+                ::anyhow::Ok(request)
+            }
+        )?;
+        assert_eq!(request["method"], "getAllFiles");
+        assert_eq!(request["params"], ::serde_json::json!({"server": "home"}));
+        assert_eq!(
+            diff,
+            Diff {
+                differ: vec!["b.js".to_string()],
+                local_only: vec!["a.js".to_string()],
+                remote_only: vec!["c.js".to_string()],
+            }
+        );
+        Ok(())
     }
 
     #[test]
