@@ -77,7 +77,10 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
 
 /// Instructions to `watch_loop`.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "no frontend sends commands yet"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no frontend sends commands yet")
+)]
 enum Command {
     /// Turns auto-push on or off.
     SetAutoPush(bool),
@@ -192,6 +195,34 @@ async fn fetch_diff(
         .into_iter()
         .collect::<BTreeMap<String, String>>();
     Ok(diff(&local_files, &remote_files))
+}
+
+/// Pushes the files in `dir` that are missing or different on the remote.
+///
+/// Files that exist only on the remote are not deleted. Failures to push are logged and not returned.
+#[cfg_attr(not(test), expect(dead_code, reason = "no command calls it yet"))]
+async fn upload(
+    dir: &std::path::Path,
+    client: &ApiClient,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let remote_files = fetch_remote_files(client).await?;
+    let mut local_files = read_dir_recursive(dir)?
+        .into_iter()
+        .collect::<BTreeMap<String, String>>();
+    let Diff {
+        differ,
+        local_only,
+        remote_only: _,
+    } = diff(&local_files, &remote_files);
+    for filename in local_only.into_iter().chain(differ) {
+        match local_files.remove(&filename) {
+            None => {
+                // do nothing (`diff` returns only filenames in `local_files`)
+            }
+            Some(content) => apply_op(client, Op::Push(filename, content)).await,
+        }
+    }
+    Ok(())
 }
 
 fn print_diff(diff: &Diff) {
@@ -908,6 +939,73 @@ mod tests {
                 remote_only: vec!["c.js".to_string()],
             }
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_upload() -> ::anyhow::Result<()> {
+        use self::api_client::test_support::*;
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        std::fs::write(dir.join("a.js"), "a")?;
+        std::fs::write(dir.join("b.js"), "b-local")?;
+        std::fs::write(dir.join("c.js"), "c")?;
+        let (client, mut server_rx, server_tx) = connect();
+        let ((), requests) = ::tokio::try_join!(
+            async {
+                let result = upload(&dir, &client).await;
+                // Close the connection so that the server notices that no more requests come.
+                drop(client);
+                result.map_err(|e| ::anyhow::anyhow!(e))
+            },
+            async {
+                let mut requests = vec![];
+                let request = recv_request(&mut server_rx).await?;
+                send_response(
+                    &server_tx,
+                    ::serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "result": [
+                            {"filename": "b.js", "content": "b-remote"},
+                            {"filename": "c.js", "content": "c"},
+                            {"filename": "d.js", "content": "d"},
+                        ],
+                    }),
+                )?;
+                requests.push(request);
+                for _ in 0..2 {
+                    let request = recv_request(&mut server_rx).await?;
+                    send_response(
+                        &server_tx,
+                        ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": "OK"}),
+                    )?;
+                    requests.push(request);
+                }
+                ::anyhow::Ok(requests)
+            }
+        )?;
+        assert_eq!(
+            requests
+                .iter()
+                .map(|it| (it["method"].clone(), it["params"].clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    ::serde_json::json!("getAllFiles"),
+                    ::serde_json::json!({"server": "home"})
+                ),
+                (
+                    ::serde_json::json!("pushFile"),
+                    ::serde_json::json!({"filename": "a.js", "content": "a", "server": "home"})
+                ),
+                (
+                    ::serde_json::json!("pushFile"),
+                    ::serde_json::json!({"filename": "b.js", "content": "b-local", "server": "home"})
+                ),
+            ]
+        );
+        // No more requests (e.g. deleting "d.js").
+        assert!(server_rx.recv().await.is_none());
         Ok(())
     }
 
