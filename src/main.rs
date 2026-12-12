@@ -84,6 +84,8 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
 enum Command {
     /// Turns auto-push on or off.
     SetAutoPush(bool),
+    /// Pushes local files that are missing or different on the remote.
+    Upload,
 }
 
 /// Pushes local changes to the current connection while `auto_push` is on.
@@ -133,6 +135,18 @@ async fn watch_loop(
                                 },
                             }
                         }
+                    }
+                    continue;
+                }
+                Some(Command::Upload) => {
+                    // Clone so that the lock of `client_rx` is not held across `.await`.
+                    let client = client_rx.borrow().clone();
+                    match client {
+                        None => eprintln!("upload skipped (not connected)"),
+                        Some(client) => match upload(&dir, &client).await {
+                            Err(e) => eprintln!("upload failed: {}", e),
+                            Ok(()) => println!("upload done"),
+                        },
                     }
                     continue;
                 }
@@ -200,7 +214,6 @@ async fn fetch_diff(
 /// Pushes the files in `dir` that are missing or different on the remote.
 ///
 /// Files that exist only on the remote are not deleted. Failures to push are logged and not returned.
-#[cfg_attr(not(test), expect(dead_code, reason = "no command calls it yet"))]
 async fn upload(
     dir: &std::path::Path,
     client: &ApiClient,
@@ -1051,6 +1064,15 @@ mod tests {
     #[tokio::test]
     async fn test_watch_loop_shows_diff_when_auto_push_turned_on() -> ::anyhow::Result<()> {
         let requests = run_watch_loop_with_command(Command::SetAutoPush(true)).await?;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["method"], "getAllFiles");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_watch_loop_upload() -> ::anyhow::Result<()> {
+        // The details of uploading are tested in `test_upload`.
+        let requests = run_watch_loop_with_command(Command::Upload).await?;
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["method"], "getAllFiles");
         Ok(())
