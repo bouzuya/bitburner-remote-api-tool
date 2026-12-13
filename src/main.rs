@@ -82,6 +82,8 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     expect(dead_code, reason = "no frontend sends commands yet")
 )]
 enum Command {
+    /// Writes remote files that are missing or different locally.
+    Download,
     /// Turns auto-push on or off.
     SetAutoPush(bool),
     /// Pushes local files that are missing or different on the remote.
@@ -114,6 +116,18 @@ async fn watch_loop(
             },
             command = command_rx.recv() => match command {
                 None => break,
+                Some(Command::Download) => {
+                    // Clone so that the lock of `client_rx` is not held across `.await`.
+                    let client = client_rx.borrow().clone();
+                    match client {
+                        None => eprintln!("download skipped (not connected)"),
+                        Some(client) => match download(&dir, &client).await {
+                            Err(e) => eprintln!("download failed: {}", e),
+                            Ok(()) => println!("download done"),
+                        },
+                    }
+                    continue;
+                }
                 Some(Command::SetAutoPush(value)) => {
                     auto_push = value;
                     print_auto_push(auto_push);
@@ -252,7 +266,6 @@ async fn upload(
 /// Writes the files on the remote that are missing or different in `dir`.
 ///
 /// Local files that do not exist on the remote are not deleted. Failures to write are logged and not returned.
-#[cfg_attr(not(test), expect(dead_code, reason = "no command calls it yet"))]
 async fn download(
     dir: &std::path::Path,
     client: &ApiClient,
@@ -1216,6 +1229,15 @@ mod tests {
     #[tokio::test]
     async fn test_watch_loop_shows_diff_when_auto_push_turned_on() -> ::anyhow::Result<()> {
         let requests = run_watch_loop_with_command(Command::SetAutoPush(true)).await?;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["method"], "getAllFiles");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_watch_loop_download() -> ::anyhow::Result<()> {
+        // The details of downloading are tested in `test_download`.
+        let requests = run_watch_loop_with_command(Command::Download).await?;
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["method"], "getAllFiles");
         Ok(())
