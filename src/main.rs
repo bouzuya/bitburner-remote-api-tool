@@ -249,6 +249,70 @@ async fn upload(
     Ok(())
 }
 
+/// Writes the files on the remote that are missing or different in `dir`.
+///
+/// Local files that do not exist on the remote are not deleted. Failures to write are logged and not returned.
+#[cfg_attr(not(test), expect(dead_code, reason = "no command calls it yet"))]
+async fn download(
+    dir: &std::path::Path,
+    client: &ApiClient,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let (local_files, mut remote_files) = fetch_local_and_remote_files(dir, client).await?;
+    let Diff {
+        differ,
+        local_only: _,
+        remote_only,
+    } = diff(&local_files, &remote_files);
+    for filename in remote_only.into_iter().chain(differ) {
+        match remote_files.remove(&filename) {
+            None => {
+                // do nothing (`diff` returns only filenames in `remote_files`)
+            }
+            Some(content) => write_local_file(dir, &filename, &content),
+        }
+    }
+    Ok(())
+}
+
+/// Writes `content` to the local file for the remote `filename`. Errors are logged and not returned.
+fn write_local_file(dir: &std::path::Path, filename: &str, content: &str) {
+    match to_local_path(dir, filename) {
+        None => eprintln!("{:?} skipped (not a sync target)", filename),
+        Some(path) => {
+            let result = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, content));
+            match result {
+                Err(e) => eprintln!("{:?} write failed: {}", filename, e),
+                Ok(()) => println!("{:?} (local written)", filename),
+            }
+        }
+    }
+}
+
+/// Returns the local path for the remote `filename`.
+///
+/// Returns `None` if `filename` is not a sync target or may point outside `dir` (e.g. `../a.js`, `/a.js`).
+fn to_local_path(dir: &std::path::Path, filename: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::Path::new(filename);
+    if !has_sync_target_extension(path) {
+        return None;
+    }
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(_) => {
+                // do nothing
+            }
+            std::path::Component::CurDir
+            | std::path::Component::ParentDir
+            | std::path::Component::Prefix(_)
+            | std::path::Component::RootDir => return None,
+        }
+    }
+    Some(dir.join(path))
+}
+
 fn print_diff(diff: &Diff) {
     for filename in &diff.differ {
         println!("{:?} (local != remote)", filename);
@@ -962,6 +1026,83 @@ mod tests {
                 local_only: vec!["a.js".to_string()],
                 remote_only: vec!["c.js".to_string()],
             }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_to_local_path() {
+        let dir = std::path::Path::new("/dir");
+        assert_eq!(to_local_path(dir, "a.js"), Some(dir.join("a.js")));
+        assert_eq!(
+            to_local_path(dir, "sub/b.ts"),
+            Some(dir.join("sub").join("b.ts"))
+        );
+        for filename in [
+            "",
+            "a.md",
+            "../a.js",
+            "sub/../../a.js",
+            "/a.js",
+            "./a.js",
+            "sub/..",
+        ] {
+            assert_eq!(to_local_path(dir, filename), None, "{filename:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_download() -> ::anyhow::Result<()> {
+        use self::api_client::test_support::*;
+        let (_temp_dir, temp_dir) = canonical_temp_dir()?;
+        // Nested so that writing outside `dir` can be detected.
+        let dir = temp_dir.join("dir");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("a.js"), "a")?;
+        std::fs::write(dir.join("b.js"), "b-local")?;
+        std::fs::write(dir.join("c.js"), "c")?;
+        let (client, mut server_rx, server_tx) = connect();
+        let ((), request) = ::tokio::try_join!(
+            async {
+                let result = download(&dir, &client).await;
+                // Close the connection so that the server notices that no more requests come.
+                drop(client);
+                result.map_err(|e| ::anyhow::anyhow!(e))
+            },
+            async {
+                let request = recv_request(&mut server_rx).await?;
+                send_response(
+                    &server_tx,
+                    ::serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "result": [
+                            {"filename": "../f.js", "content": "f"},
+                            {"filename": "b.js", "content": "b-remote"},
+                            {"filename": "c.js", "content": "c"},
+                            {"filename": "d.js", "content": "d"},
+                            {"filename": "sub/e.js", "content": "e"},
+                        ],
+                    }),
+                )?;
+                ::anyhow::Ok(request)
+            }
+        )?;
+        assert_eq!(request["method"], "getAllFiles");
+        // No more requests.
+        assert!(server_rx.recv().await.is_none());
+        let mut files = read_dir_recursive(&temp_dir)?;
+        // `read_dir` does not guarantee any order.
+        files.sort();
+        assert_eq!(
+            files,
+            vec![
+                ("dir/a.js".to_string(), "a".to_string()),
+                ("dir/b.js".to_string(), "b-remote".to_string()),
+                ("dir/c.js".to_string(), "c".to_string()),
+                ("dir/d.js".to_string(), "d".to_string()),
+                ("dir/sub/e.js".to_string(), "e".to_string()),
+            ]
         );
         Ok(())
     }
