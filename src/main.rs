@@ -199,15 +199,29 @@ async fn fetch_remote_files(
         .collect())
 }
 
+/// Reads the files in `dir` and fetches the files on the remote, both keyed by filename.
+///
+/// Returns `(local_files, remote_files)`.
+async fn fetch_local_and_remote_files(
+    dir: &std::path::Path,
+    client: &ApiClient,
+) -> Result<
+    (BTreeMap<String, String>, BTreeMap<String, String>),
+    Box<dyn std::error::Error + Send + Sync>,
+> {
+    let remote_files = fetch_remote_files(client).await?;
+    let local_files = read_dir_recursive(dir)?
+        .into_iter()
+        .collect::<BTreeMap<String, String>>();
+    Ok((local_files, remote_files))
+}
+
 /// Compares the files in `dir` with the files on the remote.
 async fn fetch_diff(
     dir: &std::path::Path,
     client: &ApiClient,
 ) -> Result<Diff, Box<dyn std::error::Error + Send + Sync>> {
-    let remote_files = fetch_remote_files(client).await?;
-    let local_files = read_dir_recursive(dir)?
-        .into_iter()
-        .collect::<BTreeMap<String, String>>();
+    let (local_files, remote_files) = fetch_local_and_remote_files(dir, client).await?;
     Ok(diff(&local_files, &remote_files))
 }
 
@@ -218,10 +232,7 @@ async fn upload(
     dir: &std::path::Path,
     client: &ApiClient,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let remote_files = fetch_remote_files(client).await?;
-    let mut local_files = read_dir_recursive(dir)?
-        .into_iter()
-        .collect::<BTreeMap<String, String>>();
+    let (mut local_files, remote_files) = fetch_local_and_remote_files(dir, client).await?;
     let Diff {
         differ,
         local_only,
