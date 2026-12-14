@@ -21,8 +21,6 @@ use self::api_client::PushFile;
 struct AppState {
     /// The current connection. `None` while Bitburner is not connected.
     client: ::tokio::sync::watch::Sender<Option<std::sync::Arc<ApiClient>>>,
-    /// Canonicalized directory to watch and sync.
-    dir: std::path::PathBuf,
 }
 
 async fn handler(
@@ -38,14 +36,6 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     // bbb upload   --port 37601 (local -> remote (bitburner))
 
     let client = std::sync::Arc::new(ApiClient::new(socket));
-
-    match fetch_diff(&state.dir, &client).await {
-        Err(e) => {
-            eprintln!("initial sync failed (disconnecting): {}", e);
-            return;
-        }
-        Ok(diff) => print_diff(&diff),
-    }
 
     // download
     // for (remote_filename, remote_content) in &current_remote_files {
@@ -127,17 +117,20 @@ fn read_commands(command_tx: ::tokio::sync::mpsc::Sender<Command>) {
 /// Pushes local changes to the current connection while `auto_push` is on.
 ///
 /// Changes made while auto-push is off or Bitburner is not connected are not pushed.
+/// Shows the diff when Bitburner connects.
 /// Stops when all senders of `command_rx` are dropped.
 async fn watch_loop(
     dir: std::path::PathBuf,
     mut rx: ::tokio::sync::broadcast::Receiver<::notify::Event>,
-    client_rx: ::tokio::sync::watch::Receiver<Option<std::sync::Arc<ApiClient>>>,
+    mut client_rx: ::tokio::sync::watch::Receiver<Option<std::sync::Arc<ApiClient>>>,
     mut command_rx: ::tokio::sync::mpsc::Receiver<Command>,
     mut auto_push: bool,
 ) {
     print_auto_push(auto_push);
+    // `false` after the sender of `client_rx` is dropped (no more connections come).
+    let mut client_tx_alive = true;
     loop {
-        // Both `broadcast::Receiver::recv` and `mpsc::Receiver::recv` are cancel-safe.
+        // `broadcast::Receiver::recv`, `watch::Receiver::changed` and `mpsc::Receiver::recv` are cancel-safe.
         let event = ::tokio::select! {
             event_result = rx.recv() => match event_result {
                 Ok(event) => event,
@@ -147,6 +140,25 @@ async fn watch_loop(
                     continue;
                 }
                 Err(::tokio::sync::broadcast::error::RecvError::Closed) => break,
+            },
+            changed = client_rx.changed(), if client_tx_alive => {
+                match changed {
+                    Err(_) => client_tx_alive = false,
+                    Ok(()) => {
+                        // Clone so that the lock of `client_rx` is not held across `.await`.
+                        let client = client_rx.borrow().clone();
+                        match client {
+                            None => {
+                                // do nothing (disconnected)
+                            }
+                            Some(client) => match fetch_diff(&dir, &client).await {
+                                Err(e) => eprintln!("diff failed: {}", e),
+                                Ok(diff) => print_diff(&diff),
+                            },
+                        }
+                    }
+                }
+                continue;
             },
             command = command_rx.recv() => match command {
                 None => break,
@@ -584,18 +596,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (client, client_rx) = ::tokio::sync::watch::channel(None);
     // Keep `command_tx` until the server stops, or `watch_loop` stops.
     let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(16);
-    ::tokio::spawn(watch_loop(
-        dir.clone(),
-        rx,
-        client_rx,
-        command_rx,
-        args.auto_push,
-    ));
+    ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, args.auto_push));
     // Pass a clone so that `watch_loop` keeps running after the standard input reaches EOF.
     let stdin_command_tx = command_tx.clone();
     std::thread::spawn(move || read_commands(stdin_command_tx));
     println!("{}", COMMANDS_HELP);
-    let router = router().with_state(AppState { client, dir });
+    let router = router().with_state(AppState { client });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
     println!("listening on {}", listener.local_addr()?);
     ::axum::serve(listener, router).await?;
@@ -853,7 +859,7 @@ mod tests {
         }
     }
 
-    /// Returns a canonicalized temporary directory, like `AppState::dir`.
+    /// Returns a canonicalized temporary directory, like the directory passed to `watch_loop`.
     fn canonical_temp_dir() -> ::anyhow::Result<(::tempfile::TempDir, std::path::PathBuf)> {
         let temp_dir = ::tempfile::tempdir()?;
         let dir = temp_dir.path().canonicalize()?;
@@ -1221,6 +1227,35 @@ mod tests {
             ]
         );
         // No more requests (e.g. deleting "d.js").
+        assert!(server_rx.recv().await.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_watch_loop_shows_diff_when_connected() -> ::anyhow::Result<()> {
+        use self::api_client::test_support::*;
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        let (client, mut server_rx, server_tx) = connect();
+        let (_tx, rx) = ::tokio::sync::broadcast::channel(1);
+        let (client_tx, client_rx) = ::tokio::sync::watch::channel(None);
+        let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(1);
+        let handle = ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, false));
+        client_tx.send(Some(std::sync::Arc::new(client)))?;
+        // Time out so that the test fails instead of hanging if no request comes.
+        let request = ::tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            recv_request(&mut server_rx),
+        )
+        .await??;
+        assert_eq!(request["method"], "getAllFiles");
+        send_response(
+            &server_tx,
+            ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": []}),
+        )?;
+        drop(command_tx);
+        handle.await?;
+        // No more requests.
+        drop(client_tx);
         assert!(server_rx.recv().await.is_none());
         Ok(())
     }
