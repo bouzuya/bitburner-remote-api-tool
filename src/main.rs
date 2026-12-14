@@ -76,11 +76,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
 }
 
 /// Instructions to `watch_loop`.
-#[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no frontend sends commands yet")
-)]
+#[derive(Debug, PartialEq)]
 enum Command {
     /// Writes remote files that are missing or different locally.
     Download,
@@ -88,6 +84,44 @@ enum Command {
     SetAutoPush(bool),
     /// Pushes local files that are missing or different on the remote.
     Upload,
+}
+
+const COMMANDS_HELP: &str = "commands: download, upload, auto-push on, auto-push off";
+
+/// Parses a line of the standard input into a `Command`.
+fn parse_command(line: &str) -> Option<Command> {
+    match line.trim() {
+        "download" => Some(Command::Download),
+        "auto-push on" => Some(Command::SetAutoPush(true)),
+        "auto-push off" => Some(Command::SetAutoPush(false)),
+        "upload" => Some(Command::Upload),
+        _ => None,
+    }
+}
+
+/// Reads commands from the standard input and sends them to `watch_loop`.
+///
+/// Blocks until the standard input reaches EOF or `watch_loop` stops. Run it on a dedicated thread.
+fn read_commands(command_tx: ::tokio::sync::mpsc::Sender<Command>) {
+    for line_result in std::io::stdin().lines() {
+        let line = match line_result {
+            Err(e) => {
+                eprintln!("stdin read failed: {}", e);
+                break;
+            }
+            Ok(line) => line,
+        };
+        match parse_command(&line) {
+            None => eprintln!("unknown command: {:?} ({})", line, COMMANDS_HELP),
+            Some(command) => match command_tx.blocking_send(command) {
+                // `watch_loop` has stopped.
+                Err(_) => break,
+                Ok(()) => {
+                    // do nothing
+                }
+            },
+        }
+    }
 }
 
 /// Pushes local changes to the current connection while `auto_push` is on.
@@ -557,6 +591,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         command_rx,
         args.auto_push,
     ));
+    // Pass a clone so that `watch_loop` keeps running after the standard input reaches EOF.
+    let stdin_command_tx = command_tx.clone();
+    std::thread::spawn(move || read_commands(stdin_command_tx));
+    println!("{}", COMMANDS_HELP);
     let router = router().with_state(AppState { client, dir });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
     println!("listening on {}", listener.local_addr()?);
@@ -1232,6 +1270,24 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["method"], "getAllFiles");
         Ok(())
+    }
+
+    #[test]
+    fn test_parse_command() {
+        assert_eq!(parse_command("download"), Some(Command::Download));
+        assert_eq!(parse_command("upload"), Some(Command::Upload));
+        assert_eq!(
+            parse_command("auto-push on"),
+            Some(Command::SetAutoPush(true))
+        );
+        assert_eq!(
+            parse_command("auto-push off"),
+            Some(Command::SetAutoPush(false))
+        );
+        assert_eq!(parse_command(" upload \n"), Some(Command::Upload));
+        for line in ["", "unknown", "Upload", "auto-push", "auto-push  on"] {
+            assert_eq!(parse_command(line), None, "{line:?}");
+        }
     }
 
     #[tokio::test]
