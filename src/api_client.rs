@@ -688,6 +688,59 @@ mod tests {
         }
     }
 
+    /// Calls `request` on a new connection, and answers it with `result`.
+    ///
+    /// Returns the request the server received and the response of the call.
+    async fn call_with_result<R>(
+        request: R,
+        result: ::serde_json::Value,
+    ) -> ::anyhow::Result<(::serde_json::Value, <ApiClient as Api<R>>::Response)>
+    where
+        R: Into<Request>,
+        ApiClient: Api<R>,
+    {
+        let (client, mut server_rx, server_tx) = connect();
+        let (response, request) = ::tokio::try_join!(
+            async { client.call(request).await.map_err(|e| ::anyhow::anyhow!(e)) },
+            async {
+                let request = recv_request(&mut server_rx).await?;
+                send_response(
+                    &server_tx,
+                    ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
+                )?;
+                ::anyhow::Ok(request)
+            }
+        )?;
+        Ok((request, response))
+    }
+
+    // The following tests check the request and the response of each method.
+    // The expected formats follow the Remote API documentation of Bitburner:
+    // <https://github.com/bitburner-official/bitburner-src/blob/dev/src/Documentation/doc/en/programming/remote_api.md>
+
+    #[tokio::test]
+    async fn test_delete_file() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            DeleteFile {
+                filename: "a.js".to_string(),
+                server: "home".to_string(),
+            },
+            ::serde_json::json!("OK"),
+        )
+        .await?;
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "deleteFile",
+                "params": {"filename": "a.js", "server": "home"},
+            })
+        );
+        assert_eq!(response.0, "OK");
+        Ok(())
+    }
+
     // In the following tests, the client side and the server side run with `try_join!`.
     // The client side never fails so that the test can inspect the result of the call.
     // When the server side fails, `try_join!` cancels the call instead of waiting forever.
