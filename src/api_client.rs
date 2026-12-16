@@ -921,6 +921,69 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_get_save_file() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            GetSaveFile,
+            ::serde_json::json!({"identifier": "id", "binary": true, "save": "data"}),
+        )
+        .await?;
+        // The documentation omits `params`. `null` is sent instead, and it is ignored by Bitburner.
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getSaveFile",
+                "params": null,
+            })
+        );
+        assert_eq!(response.identifier, "id");
+        assert!(response.binary);
+        assert_eq!(response.save, "data");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_all_servers() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            GetAllServers,
+            ::serde_json::json!([
+                {"hostname": "home", "hasAdminRights": true, "purchasedByPlayer": true},
+                {"hostname": "n00dles", "hasAdminRights": true, "purchasedByPlayer": false},
+                {"hostname": "foodnstuff", "hasAdminRights": false, "purchasedByPlayer": false},
+            ]),
+        )
+        .await?;
+        // The documentation omits `params`. `null` is sent instead, and it is ignored by Bitburner.
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getAllServers",
+                "params": null,
+            })
+        );
+        assert_eq!(
+            response
+                .0
+                .iter()
+                .map(|it| (
+                    it.hostname.as_str(),
+                    it.has_admin_rights,
+                    it.purchased_by_player
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("home", true, true),
+                ("n00dles", true, false),
+                ("foodnstuff", false, false),
+            ]
+        );
+        Ok(())
+    }
+
     // In the following tests, the client side and the server side run with `try_join!`.
     // The client side never fails so that the test can inspect the result of the call.
     // When the server side fails, `try_join!` cancels the call instead of waiting forever.
