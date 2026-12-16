@@ -870,6 +870,57 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_calculate_ram() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            CalculateRam {
+                filename: "a.js".to_string(),
+                server: "home".to_string(),
+            },
+            ::serde_json::json!(1.6),
+        )
+        .await?;
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "calculateRam",
+                "params": {"filename": "a.js", "server": "home"},
+            })
+        );
+        assert_eq!(response.0, 1.6);
+        // An integer is also a number in JSON.
+        let (_, response) = call_with_result(
+            CalculateRam {
+                filename: "a.js".to_string(),
+                server: "home".to_string(),
+            },
+            ::serde_json::json!(2),
+        )
+        .await?;
+        assert_eq!(response.0, 2.0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_definition_file() -> ::anyhow::Result<()> {
+        let (request, response) =
+            call_with_result(GetDefinitionFile, ::serde_json::json!("d.ts")).await?;
+        // The documentation omits `params`. `null` is sent instead, and it is ignored by Bitburner.
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getDefinitionFile",
+                "params": null,
+            })
+        );
+        assert_eq!(response.0, "d.ts");
+        Ok(())
+    }
+
     // In the following tests, the client side and the server side run with `try_join!`.
     // The client side never fails so that the test can inspect the result of the call.
     // When the server side fails, `try_join!` cancels the call instead of waiting forever.
