@@ -741,6 +741,54 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_get_file() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            GetFile {
+                filename: "a.js".to_string(),
+                server: "home".to_string(),
+            },
+            ::serde_json::json!("content"),
+        )
+        .await?;
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getFile",
+                "params": {"filename": "a.js", "server": "home"},
+            })
+        );
+        assert_eq!(response.0, "content");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_file_names() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            GetFileNames {
+                server: "home".to_string(),
+            },
+            ::serde_json::json!(["a.js", "sub/b.txt"]),
+        )
+        .await?;
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getFileNames",
+                "params": {"server": "home"},
+            })
+        );
+        assert_eq!(
+            response.0,
+            vec!["a.js".to_string(), "sub/b.txt".to_string()]
+        );
+        Ok(())
+    }
+
     // In the following tests, the client side and the server side run with `try_join!`.
     // The client side never fails so that the test can inspect the result of the call.
     // When the server side fails, `try_join!` cancels the call instead of waiting forever.
