@@ -984,6 +984,62 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_push_file() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            PushFile {
+                filename: "a.js".to_string(),
+                content: "content".to_string(),
+                server: "home".to_string(),
+            },
+            ::serde_json::json!("OK"),
+        )
+        .await?;
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "pushFile",
+                "params": {"filename": "a.js", "content": "content", "server": "home"},
+            })
+        );
+        assert_eq!(response.0, "OK");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_all_files() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            GetAllFiles {
+                server: "home".to_string(),
+            },
+            ::serde_json::json!([
+                {"filename": "a.js", "content": "content-a"},
+                {"filename": "sub/b.txt", "content": "content-b"},
+            ]),
+        )
+        .await?;
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getAllFiles",
+                "params": {"server": "home"},
+            })
+        );
+        assert_eq!(
+            response
+                .0
+                .iter()
+                .map(|it| (it.filename.as_str(), it.content.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("a.js", "content-a"), ("sub/b.txt", "content-b")]
+        );
+        Ok(())
+    }
+
     // In the following tests, the client side and the server side run with `try_join!`.
     // The client side never fails so that the test can inspect the result of the call.
     // When the server side fails, `try_join!` cancels the call instead of waiting forever.
