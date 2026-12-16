@@ -789,6 +789,87 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_get_file_metadata() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            GetFileMetadata {
+                filename: "a.js".to_string(),
+                server: "home".to_string(),
+            },
+            // `size` is not read.
+            ::serde_json::json!({
+                "filename": "a.js",
+                "size": 7,
+                "atime": 1765000000003_i64,
+                "btime": 1765000000001_i64,
+                "mtime": 1765000000002_i64,
+            }),
+        )
+        .await?;
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getFileMetadata",
+                "params": {"filename": "a.js", "server": "home"},
+            })
+        );
+        assert_eq!(response.filename, "a.js");
+        assert_eq!(response.atime, 1765000000003);
+        assert_eq!(response.btime, 1765000000001);
+        assert_eq!(response.mtime, 1765000000002);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_get_all_file_metadata() -> ::anyhow::Result<()> {
+        let (request, response) = call_with_result(
+            GetAllFileMetadata {
+                server: "home".to_string(),
+            },
+            // `size` is not read.
+            ::serde_json::json!([
+                {
+                    "filename": "a.js",
+                    "size": 7,
+                    "atime": 1765000000003_i64,
+                    "btime": 1765000000001_i64,
+                    "mtime": 1765000000002_i64,
+                },
+                {
+                    "filename": "sub/b.txt",
+                    "size": 9,
+                    "atime": 1765000000006_i64,
+                    "btime": 1765000000004_i64,
+                    "mtime": 1765000000005_i64,
+                },
+            ]),
+        )
+        .await?;
+        assert_eq!(
+            request,
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getAllFileMetadata",
+                "params": {"server": "home"},
+            })
+        );
+        assert_eq!(
+            response
+                .0
+                .iter()
+                .map(|it| (it.filename.as_str(), it.atime, it.btime, it.mtime))
+                .collect::<Vec<_>>(),
+            vec![
+                ("a.js", 1765000000003, 1765000000001, 1765000000002),
+                ("sub/b.txt", 1765000000006, 1765000000004, 1765000000005),
+            ]
+        );
+        Ok(())
+    }
+
     // In the following tests, the client side and the server side run with `try_join!`.
     // The client side never fails so that the test can inspect the result of the call.
     // When the server side fails, `try_join!` cancels the call instead of waiting forever.
