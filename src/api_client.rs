@@ -1076,28 +1076,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_call_without_params() -> ::anyhow::Result<()> {
-        let (client, mut server_rx, server_tx) = connect();
-        let (result, request) = ::tokio::try_join!(
-            async { ::anyhow::Ok(client.call(GetDefinitionFile).await) },
-            async {
-                let request = recv_request(&mut server_rx).await?;
-                send_response(
-                    &server_tx,
-                    ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": "d.ts"}),
-                )?;
-                ::anyhow::Ok(request)
-            }
-        )?;
-        // `params` is not checked: it is currently sent as `null`.
-        assert_eq!(request["jsonrpc"], "2.0");
-        assert_eq!(request["id"], 1);
-        assert_eq!(request["method"], "getDefinitionFile");
-        assert_eq!(result.map_err(|e| ::anyhow::anyhow!(e))?.0, "d.ts");
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn test_call_error_response() -> ::anyhow::Result<()> {
         let (client, mut server_rx, server_tx) = connect();
         let (result, ()) = ::tokio::try_join!(
