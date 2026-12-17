@@ -150,12 +150,6 @@ impl From<GetFileNames> for Request {
 #[derive(Clone, Debug, ::serde::Deserialize)]
 pub struct GetFileNamesResult(pub Vec<String>);
 
-#[derive(Clone, Debug, ::serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GetFileNamesResultItem {
-    pub filename: String,
-}
-
 impl Api<GetFileNames> for ApiClient {
     type Response = GetFileNamesResult;
 
