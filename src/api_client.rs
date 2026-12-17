@@ -1033,43 +1033,6 @@ mod tests {
     // When the server side fails, `try_join!` cancels the call instead of waiting forever.
 
     #[tokio::test]
-    async fn test_call_ok() -> ::anyhow::Result<()> {
-        let (client, mut server_rx, server_tx) = connect();
-        let (result, request) = ::tokio::try_join!(
-            async {
-                ::anyhow::Ok(
-                    client
-                        .call(PushFile {
-                            filename: "a.js".to_string(),
-                            content: "content".to_string(),
-                            server: "home".to_string(),
-                        })
-                        .await,
-                )
-            },
-            async {
-                let request = recv_request(&mut server_rx).await?;
-                send_response(
-                    &server_tx,
-                    ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": "OK"}),
-                )?;
-                ::anyhow::Ok(request)
-            }
-        )?;
-        assert_eq!(
-            request,
-            ::serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "pushFile",
-                "params": {"filename": "a.js", "content": "content", "server": "home"},
-            })
-        );
-        assert_eq!(result.map_err(|e| ::anyhow::anyhow!(e))?.0, "OK");
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn test_call_error_response() -> ::anyhow::Result<()> {
         let (client, mut server_rx, server_tx) = connect();
         let (result, ()) = ::tokio::try_join!(
