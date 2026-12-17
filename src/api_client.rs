@@ -353,7 +353,8 @@ struct JsonRpcResponse {
     jsonrpc: String,
     id: Id,
     result: Option<::serde_json::Value>,
-    error: Option<JsonRpcResponseError>,
+    /// Bitburner sends a message string, not an error object of JSON-RPC 2.0.
+    error: Option<String>,
 }
 
 impl JsonRpcResponse {
@@ -367,13 +368,6 @@ impl JsonRpcResponse {
             (None, None) | (Some(_), Some(_)) => Err(CallError::InvalidJsonRpcResponse),
         }
     }
-}
-
-#[derive(Debug, ::serde::Deserialize)]
-struct JsonRpcResponseError {
-    code: i32,
-    message: String,
-    data: Option<::serde_json::Value>,
 }
 
 pub struct ApiClient {
@@ -575,8 +569,8 @@ enum CallError {
     InvalidJsonRpcResponse,
     #[error("invalid json rpc version")]
     InvalidJsonRpcVersion,
-    #[error("json rpc error response: {0:?}")]
-    JsonRpcErrorResponse(JsonRpcResponseError),
+    #[error("json rpc error response: {0}")]
+    JsonRpcErrorResponse(String),
     #[error("serialize: {0}")]
     Serialize(::serde_json::Error),
     #[error("socket send: {0}")]
@@ -1096,13 +1090,21 @@ mod tests {
                     ::serde_json::json!({
                         "jsonrpc": "2.0",
                         "id": request["id"],
-                        "error": {"code": -32000, "message": "file not found"},
+                        "error": "File does not exist. Filename: a.js",
                     }),
-                )
+                )?;
+                // Close the connection so that the call fails with `Disconnected` instead of
+                // waiting forever if the error response is not read.
+                drop(server_tx);
+                ::anyhow::Ok(())
             }
         )?;
         let e = call_err(result)?;
-        assert!(e.to_string().contains("file not found"), "{e}");
+        assert!(
+            e.to_string()
+                .contains("File does not exist. Filename: a.js"),
+            "{e}"
+        );
         Ok(())
     }
 
@@ -1118,7 +1120,7 @@ mod tests {
                 "jsonrpc": "2.0",
                 "id": 1,
                 "result": "OK",
-                "error": {"code": -32000, "message": "error"},
+                "error": "error",
             }),
             // Result of an unexpected type.
             ::serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": 1}),
