@@ -518,7 +518,7 @@ async fn read_loop<St>(
     while let Some(message_result) = stream.next().await {
         let text = match message_result {
             Err(e) => {
-                eprintln!("socket receive error: {}", e);
+                ::tracing::error!("socket receive error: {}", e);
                 break;
             }
             Ok(::axum::extract::ws::Message::Close(_)) => break,
@@ -527,7 +527,7 @@ async fn read_loop<St>(
             }
             Ok(::axum::extract::ws::Message::Text(text)) => text,
             Ok(message @ ::axum::extract::ws::Message::Binary(_)) => {
-                eprintln!("unexpected message: {:?}", message);
+                ::tracing::warn!("unexpected message: {:?}", message);
                 continue;
             }
         };
@@ -535,7 +535,7 @@ async fn read_loop<St>(
         let response = match ::serde_json::from_str::<JsonRpcResponse>(text.as_str()) {
             Ok(response) => response,
             Err(e) => {
-                eprintln!("invalid json rpc response: {} ({:?})", e, text.as_str());
+                ::tracing::warn!("invalid json rpc response: {} ({:?})", e, text.as_str());
                 continue;
             }
         };
@@ -546,7 +546,7 @@ async fn read_loop<St>(
             .as_mut()
             .and_then(|pending| pending.remove(&response.id));
         match sender {
-            None => eprintln!("response for unknown id: {:?}", response.id),
+            None => ::tracing::warn!("response for unknown id: {:?}", response.id),
             Some(sender) => {
                 // An error means the caller is gone (cancelled). Nothing to do.
                 let _ = sender.send(response.into_result());
