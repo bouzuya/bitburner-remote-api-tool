@@ -27,7 +27,7 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
 
     state.client.send_replace(Some(client.clone()));
     client.closed().await;
-    println!("disconnected");
+    ::tracing::info!("disconnected");
     state.client.send_if_modified(|current| match current {
         None => false,
         Some(current_client) => match std::sync::Arc::ptr_eq(current_client, &client) {
@@ -72,13 +72,13 @@ fn read_commands(command_tx: ::tokio::sync::mpsc::Sender<Command>) {
     for line_result in std::io::stdin().lines() {
         let line = match line_result {
             Err(e) => {
-                eprintln!("stdin read failed: {}", e);
+                ::tracing::error!("stdin read failed: {}", e);
                 break;
             }
             Ok(line) => line,
         };
         match parse_command(&line) {
-            None => eprintln!("unknown command: {:?} ({})", line, COMMANDS_HELP),
+            None => ::tracing::warn!("unknown command: {:?} ({})", line, COMMANDS_HELP),
             Some(command) => match command_tx.blocking_send(command) {
                 // `watch_loop` has stopped.
                 Err(_) => break,
@@ -112,7 +112,7 @@ async fn watch_loop(
                 Ok(event) => event,
                 Err(::tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     // TODO: resync all files
-                    eprintln!("{} file system events skipped (lagged)", skipped);
+                    ::tracing::warn!("{} file system events skipped (lagged)", skipped);
                     continue;
                 }
                 Err(::tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -128,7 +128,7 @@ async fn watch_loop(
                                 // do nothing (disconnected)
                             }
                             Some(client) => match fetch_diff(&dir, &client).await {
-                                Err(e) => eprintln!("diff failed: {}", e),
+                                Err(e) => ::tracing::error!("diff failed: {}", e),
                                 Ok(diff) => print_diff(&diff),
                             },
                         }
@@ -142,10 +142,10 @@ async fn watch_loop(
                     // Clone so that the lock of `client_rx` is not held across `.await`.
                     let client = client_rx.borrow().clone();
                     match client {
-                        None => eprintln!("download skipped (not connected)"),
+                        None => ::tracing::warn!("download skipped (not connected)"),
                         Some(client) => match download(&dir, &client).await {
-                            Err(e) => eprintln!("download failed: {}", e),
-                            Ok(()) => println!("download done"),
+                            Err(e) => ::tracing::error!("download failed: {}", e),
+                            Ok(()) => ::tracing::info!("download done"),
                         },
                     }
                     continue;
@@ -166,7 +166,7 @@ async fn watch_loop(
                                     // do nothing (not connected)
                                 }
                                 Some(client) => match fetch_diff(&dir, &client).await {
-                                    Err(e) => eprintln!("diff failed: {}", e),
+                                    Err(e) => ::tracing::error!("diff failed: {}", e),
                                     Ok(diff) => print_diff(&diff),
                                 },
                             }
@@ -178,10 +178,10 @@ async fn watch_loop(
                     // Clone so that the lock of `client_rx` is not held across `.await`.
                     let client = client_rx.borrow().clone();
                     match client {
-                        None => eprintln!("upload skipped (not connected)"),
+                        None => ::tracing::warn!("upload skipped (not connected)"),
                         Some(client) => match upload(&dir, &client).await {
-                            Err(e) => eprintln!("upload failed: {}", e),
-                            Ok(()) => println!("upload done"),
+                            Err(e) => ::tracing::error!("upload failed: {}", e),
+                            Ok(()) => ::tracing::info!("upload done"),
                         },
                     }
                     continue;
@@ -211,7 +211,7 @@ async fn watch_loop(
 }
 
 fn print_auto_push(auto_push: bool) {
-    println!(
+    ::tracing::info!(
         "auto-push: {}",
         match auto_push {
             false => "off",
@@ -312,15 +312,15 @@ async fn download(
 /// Writes `content` to the local file for the remote `filename`. Errors are logged and not returned.
 fn write_local_file(dir: &std::path::Path, filename: &str, content: &str) {
     match to_local_path(dir, filename) {
-        None => eprintln!("{:?} skipped (not a sync target)", filename),
+        None => ::tracing::warn!("{:?} skipped (not a sync target)", filename),
         Some(path) => {
             let result = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .and_then(|()| std::fs::write(&path, content));
             match result {
-                Err(e) => eprintln!("{:?} write failed: {}", filename, e),
-                Ok(()) => println!("{:?} (local written)", filename),
+                Err(e) => ::tracing::error!("{:?} write failed: {}", filename, e),
+                Ok(()) => ::tracing::info!("{:?} (local written)", filename),
             }
         }
     }
@@ -350,13 +350,13 @@ fn to_local_path(dir: &std::path::Path, filename: &str) -> Option<std::path::Pat
 
 fn print_diff(diff: &Diff) {
     for filename in &diff.differ {
-        println!("{:?} (local != remote)", filename);
+        ::tracing::info!("{:?} (local != remote)", filename);
     }
     for filename in &diff.local_only {
-        println!("{:?} (remote none)", filename);
+        ::tracing::info!("{:?} (remote none)", filename);
     }
     for filename in &diff.remote_only {
-        println!("(local none) {:?}", filename);
+        ::tracing::info!("(local none) {:?}", filename);
     }
 }
 
@@ -372,9 +372,9 @@ async fn apply_op(client: &ApiClient, op: Op) {
                 .await
             {
                 Ok(_) => {
-                    println!("{:?} (remote deleted)", filename);
+                    ::tracing::info!("{:?} (remote deleted)", filename);
                 }
-                Err(e) => println!("Error deleting file: {:?}", e),
+                Err(e) => ::tracing::error!("Error deleting file: {:?}", e),
             }
         }
         Op::Push(filename, content) => {
@@ -387,9 +387,9 @@ async fn apply_op(client: &ApiClient, op: Op) {
                 .await
             {
                 Ok(_) => {
-                    println!("{:?} (remote pushed)", filename);
+                    ::tracing::info!("{:?} (remote pushed)", filename);
                 }
-                Err(e) => eprintln!("Failed to push file: {}", e),
+                Err(e) => ::tracing::error!("Failed to push file: {}", e),
             }
         }
     }
@@ -423,6 +423,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use ::clap::Parser as _;
     use ::notify::Watcher as _;
 
+    ::tracing_subscriber::fmt::init();
+
     let args = Args::parse();
 
     // Canonicalize so that it matches the (absolute) paths in file system events.
@@ -437,10 +439,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 // `send` fails only when there are no subscribers (`watch_loop` has stopped).
                 let _ = watcher_tx.send(event);
             }
-            Err(e) => eprintln!("watch error: {:?}", e),
+            Err(e) => ::tracing::error!("watch error: {:?}", e),
         })?;
     watcher.watch(&dir, ::notify::RecursiveMode::Recursive)?;
-    println!("watching {:?}", dir);
+    ::tracing::info!("watching {:?}", dir);
 
     let (client, client_rx) = ::tokio::sync::watch::channel(None);
     // Keep `command_tx` until the server stops, or `watch_loop` stops.
@@ -449,10 +451,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Pass a clone so that `watch_loop` keeps running after the standard input reaches EOF.
     let stdin_command_tx = command_tx.clone();
     std::thread::spawn(move || read_commands(stdin_command_tx));
-    println!("{}", COMMANDS_HELP);
+    ::tracing::info!("{}", COMMANDS_HELP);
     let router = router().with_state(AppState { client });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
-    println!("listening on {}", listener.local_addr()?);
+    ::tracing::info!("listening on {}", listener.local_addr()?);
     ::axum::serve(listener, router).await?;
     drop(command_tx);
     Ok(())
@@ -525,7 +527,7 @@ fn to_push_ops(dir: &std::path::Path, paths: &[std::path::PathBuf]) -> Vec<Op> {
             }
             Some(filename) => match std::fs::read_to_string(path) {
                 Err(e) => {
-                    eprintln!("{:?} read failed (skipped): {}", path, e);
+                    ::tracing::error!("{:?} read failed (skipped): {}", path, e);
                 }
                 Ok(content) => {
                     ops.push(Op::Push(filename, content));
@@ -595,7 +597,7 @@ fn has_sync_target_extension(path: &std::path::Path) -> bool {
 /// Returns the remote filename if `path` is a sync target.
 fn to_sync_target_filename(dir: &std::path::Path, path: &std::path::Path) -> Option<String> {
     if !has_sync_target_extension(path) {
-        println!("{:?} skipped", path);
+        ::tracing::info!("{:?} skipped", path);
         return None;
     }
     path.strip_prefix(dir)
