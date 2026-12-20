@@ -1,4 +1,5 @@
 mod api_client;
+mod log_writer;
 
 use std::collections::BTreeMap;
 
@@ -423,7 +424,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use ::clap::Parser as _;
     use ::notify::Watcher as _;
 
-    ::tracing_subscriber::fmt::init();
+    let (log_tx, mut log_rx) = ::tokio::sync::mpsc::unbounded_channel();
+    ::tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(self::log_writer::LogMakeWriter::new(log_tx))
+        .init();
+    // TODO: show logs in the TUI
+    ::tokio::spawn(async move {
+        while let Some(line) = log_rx.recv().await {
+            println!("{}", line);
+        }
+    });
 
     let args = Args::parse();
 
