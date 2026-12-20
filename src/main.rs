@@ -54,49 +54,6 @@ enum Command {
     Upload,
 }
 
-const COMMANDS_HELP: &str = "commands: download, upload, auto-push on, auto-push off";
-
-/// Parses a line of the standard input into a `Command`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the TUI does not send commands yet")
-)]
-fn parse_command(line: &str) -> Option<Command> {
-    match line.trim() {
-        "download" => Some(Command::Download),
-        "auto-push on" => Some(Command::SetAutoPush(true)),
-        "auto-push off" => Some(Command::SetAutoPush(false)),
-        "upload" => Some(Command::Upload),
-        _ => None,
-    }
-}
-
-/// Reads commands from the standard input and sends them to `watch_loop`.
-///
-/// Blocks until the standard input reaches EOF or `watch_loop` stops. Run it on a dedicated thread.
-#[expect(dead_code, reason = "the TUI does not send commands yet")]
-fn read_commands(command_tx: ::tokio::sync::mpsc::Sender<Command>) {
-    for line_result in std::io::stdin().lines() {
-        let line = match line_result {
-            Err(e) => {
-                ::tracing::error!("stdin read failed: {}", e);
-                break;
-            }
-            Ok(line) => line,
-        };
-        match parse_command(&line) {
-            None => ::tracing::warn!("unknown command: {:?} ({})", line, COMMANDS_HELP),
-            Some(command) => match command_tx.blocking_send(command) {
-                // `watch_loop` has stopped.
-                Err(_) => break,
-                Ok(()) => {
-                    // do nothing
-                }
-            },
-        }
-    }
-}
-
 /// Pushes local changes to the current connection while `auto_push` is on.
 ///
 /// Changes made while auto-push is off or Bitburner is not connected are not pushed.
@@ -435,8 +392,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .with_ansi(false)
         .with_writer(self::log_writer::LogMakeWriter::new(log_tx))
         .init();
-    // Start the TUI first, so that logs are not lost when the server fails to start.
-    let tui = ::tokio::task::spawn_blocking(move || self::tui::run(log_rx));
 
     let args = Args::parse();
 
@@ -461,10 +416,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Keep `command_tx` until the server stops, or `watch_loop` stops.
     let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(16);
     ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, args.auto_push));
-    ::tracing::info!("{}", COMMANDS_HELP);
     let router = router().with_state(AppState { client });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
     ::tracing::info!("listening on {}", listener.local_addr()?);
+    let tui_command_tx = command_tx.clone();
+    let tui = ::tokio::task::spawn_blocking(move || {
+        self::tui::run(log_rx, tui_command_tx, args.auto_push)
+    });
     // Stops when the user quits the TUI.
     ::tokio::select! {
         result = async { ::axum::serve(listener, router).await } => result?,
@@ -1170,24 +1128,6 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["method"], "getAllFiles");
         Ok(())
-    }
-
-    #[test]
-    fn test_parse_command() {
-        assert_eq!(parse_command("download"), Some(Command::Download));
-        assert_eq!(parse_command("upload"), Some(Command::Upload));
-        assert_eq!(
-            parse_command("auto-push on"),
-            Some(Command::SetAutoPush(true))
-        );
-        assert_eq!(
-            parse_command("auto-push off"),
-            Some(Command::SetAutoPush(false))
-        );
-        assert_eq!(parse_command(" upload \n"), Some(Command::Upload));
-        for line in ["", "unknown", "Upload", "auto-push", "auto-push  on"] {
-            assert_eq!(parse_command(line), None, "{line:?}");
-        }
     }
 
     #[tokio::test]
