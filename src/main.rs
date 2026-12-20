@@ -1,5 +1,6 @@
 mod api_client;
 mod log_writer;
+mod tui;
 
 use std::collections::BTreeMap;
 
@@ -56,6 +57,10 @@ enum Command {
 const COMMANDS_HELP: &str = "commands: download, upload, auto-push on, auto-push off";
 
 /// Parses a line of the standard input into a `Command`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the TUI does not send commands yet")
+)]
 fn parse_command(line: &str) -> Option<Command> {
     match line.trim() {
         "download" => Some(Command::Download),
@@ -69,6 +74,7 @@ fn parse_command(line: &str) -> Option<Command> {
 /// Reads commands from the standard input and sends them to `watch_loop`.
 ///
 /// Blocks until the standard input reaches EOF or `watch_loop` stops. Run it on a dedicated thread.
+#[expect(dead_code, reason = "the TUI does not send commands yet")]
 fn read_commands(command_tx: ::tokio::sync::mpsc::Sender<Command>) {
     for line_result in std::io::stdin().lines() {
         let line = match line_result {
@@ -424,17 +430,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use ::clap::Parser as _;
     use ::notify::Watcher as _;
 
-    let (log_tx, mut log_rx) = ::tokio::sync::mpsc::unbounded_channel();
+    let (log_tx, log_rx) = ::tokio::sync::mpsc::unbounded_channel();
     ::tracing_subscriber::fmt()
         .with_ansi(false)
         .with_writer(self::log_writer::LogMakeWriter::new(log_tx))
         .init();
-    // TODO: show logs in the TUI
-    ::tokio::spawn(async move {
-        while let Some(line) = log_rx.recv().await {
-            println!("{}", line);
-        }
-    });
+    // Start the TUI first, so that logs are not lost when the server fails to start.
+    let tui = ::tokio::task::spawn_blocking(move || self::tui::run(log_rx));
 
     let args = Args::parse();
 
@@ -459,14 +461,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Keep `command_tx` until the server stops, or `watch_loop` stops.
     let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(16);
     ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, args.auto_push));
-    // Pass a clone so that `watch_loop` keeps running after the standard input reaches EOF.
-    let stdin_command_tx = command_tx.clone();
-    std::thread::spawn(move || read_commands(stdin_command_tx));
     ::tracing::info!("{}", COMMANDS_HELP);
     let router = router().with_state(AppState { client });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
     ::tracing::info!("listening on {}", listener.local_addr()?);
-    ::axum::serve(listener, router).await?;
+    // Stops when the user quits the TUI.
+    ::tokio::select! {
+        result = async { ::axum::serve(listener, router).await } => result?,
+        result = tui => result??,
+    }
     drop(command_tx);
     Ok(())
 }
