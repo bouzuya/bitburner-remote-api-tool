@@ -135,12 +135,22 @@ fn to_action(event: &::ratatui::crossterm::event::Event) -> Option<Action> {
             ::ratatui::crossterm::event::KeyEventKind::Repeat
             | ::ratatui::crossterm::event::KeyEventKind::Release => None,
             ::ratatui::crossterm::event::KeyEventKind::Press => match key.code {
-                ::ratatui::crossterm::event::KeyCode::Char(c) => match c {
-                    'a' => Some(Action::ToggleAutoPush),
-                    'd' => Some(Action::Download),
-                    'q' => Some(Action::Quit),
-                    'u' => Some(Action::Upload),
-                    _ => None,
+                ::ratatui::crossterm::event::KeyCode::Char(c) => match key
+                    .modifiers
+                    .contains(::ratatui::crossterm::event::KeyModifiers::CONTROL)
+                {
+                    false => match c {
+                        'a' => Some(Action::ToggleAutoPush),
+                        'd' => Some(Action::Download),
+                        'q' => Some(Action::Quit),
+                        'u' => Some(Action::Upload),
+                        _ => None,
+                    },
+                    // Ctrl+C does not send SIGINT in the raw mode.
+                    true => match c {
+                        'c' => Some(Action::Quit),
+                        _ => None,
+                    },
                 },
                 ::ratatui::crossterm::event::KeyCode::Backspace
                 | ::ratatui::crossterm::event::KeyCode::Enter
@@ -238,6 +248,18 @@ mod tests {
             })
         };
         let press = |c| key(KeyCode::Char(c), KeyEventKind::Press);
+        let ctrl = |c| {
+            Event::Key(KeyEvent {
+                code: KeyCode::Char(c),
+                kind: KeyEventKind::Press,
+                modifiers: KeyModifiers::CONTROL,
+                state: KeyEventState::NONE,
+            })
+        };
+        assert_eq!(to_action(&ctrl('c')), Some(Action::Quit));
+        // Keys with Ctrl other than Ctrl+C do nothing.
+        assert_eq!(to_action(&ctrl('a')), None);
+        assert_eq!(to_action(&ctrl('q')), None);
         assert_eq!(to_action(&press('a')), Some(Action::ToggleAutoPush));
         assert_eq!(to_action(&press('d')), Some(Action::Download));
         assert_eq!(to_action(&press('q')), Some(Action::Quit));
