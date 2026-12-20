@@ -18,11 +18,21 @@ $ cargo install --path .
 
 ```console
 $ bitburner-remote-api-tool --dir ./scripts --port 12525
-watching "/path/to/scripts"
-auto-push: off
-commands: download, upload, auto-push on, auto-push off
-listening on 127.0.0.1:12525
 ```
+
+起動するとターミナル全体が次のような画面になります。上の枠にログ、最下行に操作できるキーが表示されます。
+
+```text
+┌logs──────────────────────────────────────────────────────────────────────────────────────┐
+│2026-12-20T12:00:00.000000Z  INFO bitburner_remote_api_tool: watching "/path/to/scripts"  │
+│2026-12-20T12:00:00.000000Z  INFO bitburner_remote_api_tool: auto-push: off               │
+│2026-12-20T12:00:00.000000Z  INFO bitburner_remote_api_tool: listening on 127.0.0.1:12525 │
+│                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+a: auto-push (off)  d: download  u: upload  q: quit
+```
+
+ログは新しいものから、枠に入る分だけ表示します。ツールが保持するログは最新の 1000 行までです。
 
 `--port` を省略すると OS が空いているポートを割り当てるため、起動するたびに番号が変わります。Bitburner 側の設定を変えずに済むよう、固定のポートを指定するのがおすすめです。
 
@@ -30,12 +40,12 @@ listening on 127.0.0.1:12525
 
 Bitburner の Options にある Remote API の設定で、hostname に `127.0.0.1`(または `localhost`)、port にツールが表示したポート番号を入力して接続します。
 
-接続すると、ツールはローカルと Bitburner のファイルの差分を表示します。この時点では、どちらのファイルも変更しません。
+接続すると、ツールはローカルと Bitburner のファイルの差分をログに表示します。この時点では、どちらのファイルも変更しません。
 
 ```text
-"b.js" (local != remote)
-"c.js" (remote none)
-(local none) "d.js"
+... INFO bitburner_remote_api_tool: "b.js" (local != remote)
+... INFO bitburner_remote_api_tool: "c.js" (remote none)
+... INFO bitburner_remote_api_tool: (local none) "d.js"
 ```
 
 | 表示 | 意味 |
@@ -44,20 +54,16 @@ Bitburner の Options にある Remote API の設定で、hostname に `127.0.0.
 | `"c.js" (remote none)` | ローカルにだけある |
 | `(local none) "d.js"` | Bitburner にだけある |
 
-### 3. コマンドで同期する
+### 3. キーで同期する
 
-ツールを起動したターミナルにコマンドを入力し、Enter を押します。
-
-| コマンド | 動作 |
+| キー | 動作 |
 | --- | --- |
-| `upload` | ローカルにだけあるファイルと内容が異なるファイルを、Bitburner に書き込む |
-| `download` | Bitburner にだけあるファイルと内容が異なるファイルを、ローカルに書き込む |
-| `auto-push on` | auto-push を ON にする(下記) |
-| `auto-push off` | auto-push を OFF にする |
+| `u` | upload: ローカルにだけあるファイルと内容が異なるファイルを、Bitburner に書き込む |
+| `d` | download: Bitburner にだけあるファイルと内容が異なるファイルを、ローカルに書き込む |
+| `a` | auto-push(下記)の ON / OFF を切り替える。今の状態は最下行に表示される |
+| `q` または Ctrl+C | 終了する |
 
-`upload` と `download` はファイルを削除しません。書き込み先にだけあるファイルはそのまま残ります。内容が異なるファイルは、確認なしで上書きします。
-
-終了するには Ctrl+C を押します。
+upload と download はファイルを削除しません。書き込み先にだけあるファイルはそのまま残ります。内容が異なるファイルは、確認なしで上書きします。
 
 ### auto-push
 
@@ -66,7 +72,7 @@ auto-push が ON の間は、ローカルのファイルの変更を監視し、
 - ファイルを作成・変更すると、その内容を Bitburner に書き込みます。
 - ファイルを削除すると、Bitburner のファイルも削除します。
 - ファイルの名前を変更すると、元の名前のファイルを削除し、新しい名前で書き込みます。ただし OS によっては、名前の変更を検知できないことがあります。
-- OFF の間に行った変更は、後から ON にしても反映しません。ON にしたときに差分を表示するので、必要なら `upload` で反映してください。
+- OFF の間に行った変更は、後から ON にしても反映しません。ON にしたときに差分を表示するので、必要なら upload(`u`)で反映してください。
 
 auto-push は起動時には OFF です。起動時から ON にするには `--auto-push` を指定します。
 
@@ -75,7 +81,7 @@ auto-push は起動時には OFF です。起動時から ON にするには `--
 - Bitburner 側は `home` サーバーのファイルだけを対象とします。
 - ローカル側は `--dir` で指定したディレクトリ以下のファイルを、サブディレクトリも含めて対象とします。`sub/a.js` は Bitburner の `sub/a.js` に対応します。
 - 対象とする拡張子は、Bitburner が受け付ける `.js` `.jsx` `.ts` `.tsx` `.script` `.txt` `.json` `.css` です。それ以外のファイルは無視します。
-- `download` では、`../a.js` や `/a.js` のように `--dir` の外を指すファイル名は書き込みません。
+- download では、`../a.js` や `/a.js` のように `--dir` の外を指すファイル名は書き込みません。
 
 ## オプション
 
@@ -88,5 +94,6 @@ auto-push は起動時には OFF です。起動時から ON にするには `--
 
 ## 注意
 
+- 画面を描くため、ターミナルの中で起動してください。端末のない環境ではエラーで終了します。出力をファイルにリダイレクトすると、画面の制御文字がそのまま書き込まれます。
 - 同時に接続できる Bitburner は 1 つだけです。新しい接続があると、以降の操作はその接続に対して行います。
-- `download` で書き込んだファイルも監視の対象になるため、auto-push が ON だと同じ内容を Bitburner に書き込み直します。内容は同じなので害はありません。
+- download で書き込んだファイルも監視の対象になるため、auto-push が ON だと同じ内容を Bitburner に書き込み直します。内容は同じなので害はありません。
