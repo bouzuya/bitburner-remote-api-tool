@@ -413,6 +413,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     ::tracing::info!("watching {:?}", dir);
 
     let (client, client_rx) = ::tokio::sync::watch::channel(None);
+    let tui_client_rx = client_rx.clone();
     // Keep `command_tx` until the server stops, or `watch_loop` stops.
     let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(16);
     ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, args.auto_push));
@@ -421,7 +422,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     ::tracing::info!("listening on {}", listener.local_addr()?);
     let tui_command_tx = command_tx.clone();
     let tui = ::tokio::task::spawn_blocking(move || {
-        self::tui::run(log_rx, tui_command_tx, args.auto_push)
+        self::tui::run(log_rx, tui_client_rx, tui_command_tx, args.auto_push)
     });
     // Stops when the user quits the TUI.
     ::tokio::select! {

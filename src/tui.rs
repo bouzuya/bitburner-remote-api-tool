@@ -12,15 +12,23 @@ enum Action {
 
 /// Runs the TUI until the user quits. Blocks the current thread.
 ///
-/// Shows log lines received from `log_rx`, and sends commands for keys to `command_tx`.
+/// Shows log lines received from `log_rx` and whether Bitburner is connected (`client_rx`),
+/// and sends commands for keys to `command_tx`.
 /// `auto_push` is the state of auto-push at the start.
 pub fn run(
     mut log_rx: ::tokio::sync::mpsc::UnboundedReceiver<String>,
+    client_rx: ::tokio::sync::watch::Receiver<Option<std::sync::Arc<crate::api_client::ApiClient>>>,
     command_tx: ::tokio::sync::mpsc::Sender<crate::Command>,
     auto_push: bool,
 ) -> std::io::Result<()> {
     let mut terminal = ::ratatui::try_init()?;
-    let result = run_loop(&mut terminal, &mut log_rx, &command_tx, auto_push);
+    let result = run_loop(
+        &mut terminal,
+        &mut log_rx,
+        &client_rx,
+        &command_tx,
+        auto_push,
+    );
     ::ratatui::restore();
     result
 }
@@ -28,13 +36,17 @@ pub fn run(
 fn run_loop(
     terminal: &mut ::ratatui::DefaultTerminal,
     log_rx: &mut ::tokio::sync::mpsc::UnboundedReceiver<String>,
+    client_rx: &::tokio::sync::watch::Receiver<
+        Option<std::sync::Arc<crate::api_client::ApiClient>>,
+    >,
     command_tx: &::tokio::sync::mpsc::Sender<crate::Command>,
     mut auto_push: bool,
 ) -> std::io::Result<()> {
     let mut logs = std::collections::VecDeque::new();
     loop {
         recv_logs(log_rx, &mut logs);
-        terminal.draw(|frame| draw(frame, &logs, auto_push))?;
+        let connected = client_rx.borrow().is_some();
+        terminal.draw(|frame| draw(frame, &logs, auto_push, connected))?;
         // Wait for an event for a while, so that new log lines are shown without a key press.
         match ::ratatui::crossterm::event::poll(std::time::Duration::from_millis(100))? {
             false => {
@@ -95,7 +107,12 @@ fn recv_logs(
     }
 }
 
-fn draw(frame: &mut ::ratatui::Frame, logs: &std::collections::VecDeque<String>, auto_push: bool) {
+fn draw(
+    frame: &mut ::ratatui::Frame,
+    logs: &std::collections::VecDeque<String>,
+    auto_push: bool,
+    connected: bool,
+) {
     let [logs_area, help_area] = ::ratatui::layout::Layout::vertical([
         ::ratatui::layout::Constraint::Min(0),
         ::ratatui::layout::Constraint::Length(1),
@@ -114,7 +131,11 @@ fn draw(frame: &mut ::ratatui::Frame, logs: &std::collections::VecDeque<String>,
         logs_area,
     );
     let help = format!(
-        "a: auto-push ({})  d: download  u: upload  q: quit",
+        "{}  a: auto-push ({})  d: download  u: upload  q: quit",
+        match connected {
+            false => "disconnected",
+            true => "connected",
+        },
         match auto_push {
             false => "off",
             true => "on",
@@ -206,27 +227,27 @@ mod tests {
 
     #[test]
     fn test_draw() -> ::anyhow::Result<()> {
-        let mut terminal = ::ratatui::Terminal::new(::ratatui::backend::TestBackend::new(52, 5))?;
+        let mut terminal = ::ratatui::Terminal::new(::ratatui::backend::TestBackend::new(66, 5))?;
         let logs = ["a", "b", "c"]
             .into_iter()
             .map(|it| it.to_string())
             .collect::<std::collections::VecDeque<String>>();
-        terminal.draw(|frame| draw(frame, &logs, false))?;
+        terminal.draw(|frame| draw(frame, &logs, false, false))?;
         // Only the latest lines that fit are shown.
         terminal.backend().assert_buffer_lines([
-            "┌logs──────────────────────────────────────────────┐",
-            "│b                                                 │",
-            "│c                                                 │",
-            "└──────────────────────────────────────────────────┘",
-            "a: auto-push (off)  d: download  u: upload  q: quit ",
+            "┌logs────────────────────────────────────────────────────────────┐",
+            "│b                                                               │",
+            "│c                                                               │",
+            "└────────────────────────────────────────────────────────────────┘",
+            "disconnected  a: auto-push (off)  d: download  u: upload  q: quit ",
         ]);
-        terminal.draw(|frame| draw(frame, &logs, true))?;
+        terminal.draw(|frame| draw(frame, &logs, true, true))?;
         terminal.backend().assert_buffer_lines([
-            "┌logs──────────────────────────────────────────────┐",
-            "│b                                                 │",
-            "│c                                                 │",
-            "└──────────────────────────────────────────────────┘",
-            "a: auto-push (on)  d: download  u: upload  q: quit  ",
+            "┌logs────────────────────────────────────────────────────────────┐",
+            "│b                                                               │",
+            "│c                                                               │",
+            "└────────────────────────────────────────────────────────────────┘",
+            "connected  a: auto-push (on)  d: download  u: upload  q: quit     ",
         ]);
         Ok(())
     }
