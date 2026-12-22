@@ -130,8 +130,9 @@ fn draw(
         ::ratatui::widgets::Paragraph::new(lines).block(block),
         logs_area,
     );
+    // Pads the status to the width of "disconnected" so the keys after it do not move.
     let help = format!(
-        "{}  a: auto-push ({})  d: download  u: upload  q: quit",
+        "{:<12}  a: auto-push ({})  d: download  u: upload  q: quit",
         match connected {
             false => "disconnected",
             true => "connected",
@@ -247,7 +248,7 @@ mod tests {
             "│b                                                               │",
             "│c                                                               │",
             "└────────────────────────────────────────────────────────────────┘",
-            "connected  a: auto-push (on)  d: download  u: upload  q: quit     ",
+            "connected     a: auto-push (on)  d: download  u: upload  q: quit  ",
         ]);
         Ok(())
     }
