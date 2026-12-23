@@ -130,16 +130,16 @@ fn draw(
         ::ratatui::widgets::Paragraph::new(lines).block(block),
         logs_area,
     );
-    // Pads the status to the width of "disconnected" so the keys after it do not move.
+    // Pads each state to its longest value ("disconnected", "(off)") so the keys after it do not move.
     let help = format!(
-        "{:<12}  a: auto-push ({})  d: download  u: upload  q: quit",
+        "{:<12}  a: auto-push {:<5}  d: download  u: upload  q: quit",
         match connected {
             false => "disconnected",
             true => "connected",
         },
         match auto_push {
-            false => "off",
-            true => "on",
+            false => "(off)",
+            true => "(on)",
         }
     );
     frame.render_widget(::ratatui::widgets::Paragraph::new(help), help_area);
@@ -248,7 +248,7 @@ mod tests {
             "│b                                                               │",
             "│c                                                               │",
             "└────────────────────────────────────────────────────────────────┘",
-            "connected     a: auto-push (on)  d: download  u: upload  q: quit  ",
+            "connected     a: auto-push (on)   d: download  u: upload  q: quit ",
         ]);
         Ok(())
     }
