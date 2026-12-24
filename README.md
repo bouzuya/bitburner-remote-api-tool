@@ -20,7 +20,7 @@ $ cargo install --path .
 $ bitburner-remote-api-tool --dir ./scripts --port 12525
 ```
 
-起動するとターミナル全体が次のような画面になります。上の枠にログ、最下行に操作できるキーが表示されます。
+起動するとターミナル全体が次のような画面になります。上の枠にログ、最下行に Bitburner との接続状態と操作できるキーが表示されます。
 
 ```text
 ┌logs──────────────────────────────────────────────────────────────────────────────────────┐
@@ -29,7 +29,7 @@ $ bitburner-remote-api-tool --dir ./scripts --port 12525
 │2026-12-20T12:00:00.000000Z  INFO bitburner_remote_api_tool: listening on 127.0.0.1:12525 │
 │                                                                                          │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
-a: auto-push (off)  d: download  u: upload  q: quit
+disconnected  a: auto-push (off)  d: download  u: upload  q: quit
 ```
 
 ログは新しいものから、枠に入る分だけ表示します。ツールが保持するログは最新の 1000 行までです。
@@ -39,6 +39,8 @@ a: auto-push (off)  d: download  u: upload  q: quit
 ### 2. Bitburner から接続する
 
 Bitburner の Options にある Remote API の設定で、hostname に `127.0.0.1`(または `localhost`)、port にツールが表示したポート番号を入力して接続します。
+
+最下行の先頭は、接続している間は `connected`、切断されると `disconnected` になります。
 
 接続すると、ツールはローカルと Bitburner のファイルの差分をログに表示します。この時点では、どちらのファイルも変更しません。
 
