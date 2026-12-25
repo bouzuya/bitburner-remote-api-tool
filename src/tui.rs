@@ -12,13 +12,14 @@ enum Action {
 
 /// Runs the TUI until the user quits. Blocks the current thread.
 ///
-/// Shows log lines received from `log_rx` and whether Bitburner is connected (`client_rx`),
-/// and sends commands for keys to `command_tx`.
+/// Shows the files received from `files_rx`, log lines received from `log_rx`
+/// and whether Bitburner is connected (`client_rx`), and sends commands for keys to `command_tx`.
 /// `auto_push` is the state of auto-push at the start.
 pub fn run(
     mut log_rx: ::tokio::sync::mpsc::UnboundedReceiver<String>,
     client_rx: ::tokio::sync::watch::Receiver<Option<std::sync::Arc<crate::api_client::ApiClient>>>,
     command_tx: ::tokio::sync::mpsc::Sender<crate::Command>,
+    files_rx: ::tokio::sync::watch::Receiver<crate::Files>,
     auto_push: bool,
 ) -> std::io::Result<()> {
     let mut terminal = ::ratatui::try_init()?;
@@ -27,6 +28,7 @@ pub fn run(
         &mut log_rx,
         &client_rx,
         &command_tx,
+        &files_rx,
         auto_push,
     );
     ::ratatui::restore();
@@ -40,13 +42,17 @@ fn run_loop(
         Option<std::sync::Arc<crate::api_client::ApiClient>>,
     >,
     command_tx: &::tokio::sync::mpsc::Sender<crate::Command>,
+    files_rx: &::tokio::sync::watch::Receiver<crate::Files>,
     mut auto_push: bool,
 ) -> std::io::Result<()> {
     let mut logs = std::collections::VecDeque::new();
     loop {
         recv_logs(log_rx, &mut logs);
         let connected = client_rx.borrow().is_some();
-        terminal.draw(|frame| draw(frame, &logs, auto_push, connected))?;
+        // The lock of `files_rx` is held only while drawing.
+        let files = files_rx.borrow();
+        terminal.draw(|frame| draw(frame, &files, &logs, auto_push, connected))?;
+        drop(files);
         // Wait for an event for a while, so that new log lines are shown without a key press.
         match ::ratatui::crossterm::event::poll(std::time::Duration::from_millis(100))? {
             false => {
@@ -109,6 +115,7 @@ fn recv_logs(
 
 fn draw(
     frame: &mut ::ratatui::Frame,
+    files: &crate::Files,
     logs: &std::collections::VecDeque<String>,
     auto_push: bool,
     connected: bool,
@@ -125,12 +132,24 @@ fn draw(
         ::ratatui::layout::Constraint::Fill(1),
     ])
     .areas(files_area);
+    // Rows are aligned by filename. A file on only one side leaves the other side blank.
+    let rows = to_rows(files);
+    let local_lines = rows
+        .iter()
+        .map(|(local, _)| ::ratatui::text::Line::raw(local.unwrap_or("")))
+        .collect::<Vec<_>>();
+    let remote_lines = rows
+        .iter()
+        .map(|(_, remote)| ::ratatui::text::Line::raw(remote.unwrap_or("")))
+        .collect::<Vec<_>>();
     frame.render_widget(
-        ::ratatui::widgets::Block::bordered().title("local"),
+        ::ratatui::widgets::Paragraph::new(local_lines)
+            .block(::ratatui::widgets::Block::bordered().title("local")),
         local_area,
     );
     frame.render_widget(
-        ::ratatui::widgets::Block::bordered().title("remote"),
+        ::ratatui::widgets::Paragraph::new(remote_lines)
+            .block(::ratatui::widgets::Block::bordered().title("remote")),
         remote_area,
     );
     let block = ::ratatui::widgets::Block::bordered().title("logs");
@@ -158,6 +177,29 @@ fn draw(
         }
     );
     frame.render_widget(::ratatui::widgets::Paragraph::new(help), help_area);
+}
+
+/// Returns the rows of the file panes, one for each filename on either side, sorted by filename.
+///
+/// Each row is `(local, remote)`, which is the filename if the file exists on that side.
+fn to_rows(files: &crate::Files) -> Vec<(Option<&str>, Option<&str>)> {
+    let remote = files.remote.as_ref();
+    files
+        .local
+        .keys()
+        .chain(remote.into_iter().flat_map(|it| it.keys()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|filename| {
+            (
+                files
+                    .local
+                    .contains_key(filename)
+                    .then_some(filename.as_str()),
+                remote.and_then(|it| it.contains_key(filename).then_some(filename.as_str())),
+            )
+        })
+        .collect()
 }
 
 /// Returns the action that the user asks for with `event`.
@@ -243,33 +285,49 @@ mod tests {
 
     #[test]
     fn test_draw() -> ::anyhow::Result<()> {
-        let mut terminal = ::ratatui::Terminal::new(::ratatui::backend::TestBackend::new(66, 9))?;
-        let logs = ["a", "b", "c"]
+        let mut terminal = ::ratatui::Terminal::new(::ratatui::backend::TestBackend::new(66, 11))?;
+        let logs = ["a", "b", "c", "d"]
             .into_iter()
             .map(|it| it.to_string())
             .collect::<std::collections::VecDeque<String>>();
-        terminal.draw(|frame| draw(frame, &logs, false, false))?;
-        // Only the latest lines that fit are shown.
+        let to_map = |filenames: &[&str]| {
+            filenames
+                .iter()
+                .map(|it| (it.to_string(), String::new()))
+                .collect::<std::collections::BTreeMap<String, String>>()
+        };
+        let mut files = crate::Files {
+            local: to_map(&["a.js", "b.js"]),
+            remote: None,
+        };
+        terminal.draw(|frame| draw(frame, &files, &logs, false, false))?;
+        // Only the latest log lines that fit are shown.
         terminal.backend().assert_buffer_lines([
             "┌local──────────────────────────┐┌remote─────────────────────────┐",
-            "│                               ││                               │",
+            "│a.js                           ││                               │",
+            "│b.js                           ││                               │",
             "│                               ││                               │",
             "└───────────────────────────────┘└───────────────────────────────┘",
             "┌logs────────────────────────────────────────────────────────────┐",
             "│b                                                               │",
             "│c                                                               │",
+            "│d                                                               │",
             "└────────────────────────────────────────────────────────────────┘",
             "disconnected  a: auto-push (off)  d: download  u: upload  q: quit ",
         ]);
-        terminal.draw(|frame| draw(frame, &logs, true, true))?;
+        files.remote = Some(to_map(&["b.js", "c.js"]));
+        terminal.draw(|frame| draw(frame, &files, &logs, true, true))?;
+        // Rows are aligned by filename.
         terminal.backend().assert_buffer_lines([
             "┌local──────────────────────────┐┌remote─────────────────────────┐",
-            "│                               ││                               │",
-            "│                               ││                               │",
+            "│a.js                           ││                               │",
+            "│b.js                           ││b.js                           │",
+            "│                               ││c.js                           │",
             "└───────────────────────────────┘└───────────────────────────────┘",
             "┌logs────────────────────────────────────────────────────────────┐",
             "│b                                                               │",
             "│c                                                               │",
+            "│d                                                               │",
             "└────────────────────────────────────────────────────────────────┘",
             "connected     a: auto-push (on)   d: download  u: upload  q: quit ",
         ]);

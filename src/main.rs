@@ -43,6 +43,15 @@ async fn handle_socket(socket: ::axum::extract::ws::WebSocket, state: AppState) 
     });
 }
 
+/// Files shown in the TUI, keyed by filename.
+#[derive(Debug, Default)]
+struct Files {
+    /// Files in the local directory.
+    local: BTreeMap<String, String>,
+    /// Files on the remote, or `None` if they are not fetched.
+    remote: Option<BTreeMap<String, String>>,
+}
+
 /// Instructions to `watch_loop`.
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -58,15 +67,22 @@ enum Command {
 ///
 /// Changes made while auto-push is off or Bitburner is not connected are not pushed.
 /// Shows the diff when Bitburner connects.
+/// Sends the files to show to `files_tx`.
 /// Stops when all senders of `command_rx` are dropped.
 async fn watch_loop(
     dir: std::path::PathBuf,
     mut rx: ::tokio::sync::broadcast::Receiver<::notify::Event>,
     mut client_rx: ::tokio::sync::watch::Receiver<Option<std::sync::Arc<ApiClient>>>,
     mut command_rx: ::tokio::sync::mpsc::Receiver<Command>,
+    files_tx: ::tokio::sync::watch::Sender<Files>,
     mut auto_push: bool,
 ) {
     print_auto_push(auto_push);
+    match read_dir_recursive(&dir) {
+        Err(e) => ::tracing::error!("reading {:?} failed: {}", dir, e),
+        // `send_modify` updates the value even if there are no receivers.
+        Ok(local) => files_tx.send_modify(|files| files.local = local.into_iter().collect()),
+    }
     // `false` after the sender of `client_rx` is dropped (no more connections come).
     let mut client_tx_alive = true;
     loop {
@@ -416,13 +432,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let tui_client_rx = client_rx.clone();
     // Keep `command_tx` until the server stops, or `watch_loop` stops.
     let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(16);
-    ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, args.auto_push));
+    let (files_tx, files_rx) = ::tokio::sync::watch::channel(Files::default());
+    ::tokio::spawn(watch_loop(
+        dir,
+        rx,
+        client_rx,
+        command_rx,
+        files_tx,
+        args.auto_push,
+    ));
     let router = router().with_state(AppState { client });
     let listener = ::tokio::net::TcpListener::bind((args.host, args.port)).await?;
     ::tracing::info!("listening on {}", listener.local_addr()?);
     let tui_command_tx = command_tx.clone();
     let tui = ::tokio::task::spawn_blocking(move || {
-        self::tui::run(log_rx, tui_client_rx, tui_command_tx, args.auto_push)
+        self::tui::run(
+            log_rx,
+            tui_client_rx,
+            tui_command_tx,
+            files_rx,
+            args.auto_push,
+        )
     });
     // Stops when the user quits the TUI.
     ::tokio::select! {
@@ -1063,7 +1093,8 @@ mod tests {
         let (_tx, rx) = ::tokio::sync::broadcast::channel(1);
         let (client_tx, client_rx) = ::tokio::sync::watch::channel(None);
         let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(1);
-        let handle = ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, false));
+        let (files_tx, _files_rx) = ::tokio::sync::watch::channel(Files::default());
+        let handle = ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, files_tx, false));
         client_tx.send(Some(std::sync::Arc::new(client)))?;
         // Time out so that the test fails instead of hanging if no request comes.
         let request = ::tokio::time::timeout(
@@ -1084,6 +1115,26 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_watch_loop_sends_local_files() -> ::anyhow::Result<()> {
+        let (_temp_dir, dir) = canonical_temp_dir()?;
+        std::fs::write(dir.join("a.js"), "A")?;
+        let (_tx, rx) = ::tokio::sync::broadcast::channel(1);
+        let (_client_tx, client_rx) = ::tokio::sync::watch::channel(None);
+        let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(1);
+        let (files_tx, files_rx) = ::tokio::sync::watch::channel(Files::default());
+        let handle = ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, files_tx, false));
+        drop(command_tx);
+        handle.await?;
+        let files = files_rx.borrow();
+        assert_eq!(
+            files.local,
+            BTreeMap::from([("a.js".to_string(), "A".to_string())])
+        );
+        assert_eq!(files.remote, None);
+        Ok(())
+    }
+
     /// Runs `watch_loop` connected to an in-memory server, sends `command`, and stops it.
     ///
     /// Returns the requests the server received. Requests to `getAllFiles` are answered with no files.
@@ -1097,7 +1148,8 @@ mod tests {
         let (client_tx, client_rx) =
             ::tokio::sync::watch::channel(Some(std::sync::Arc::new(client)));
         let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(1);
-        let handle = ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, false));
+        let (files_tx, _files_rx) = ::tokio::sync::watch::channel(Files::default());
+        let handle = ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, files_tx, false));
         command_tx.send(command).await?;
         // `watch_loop` stops after handling `command`, and then the client is dropped.
         drop(command_tx);
