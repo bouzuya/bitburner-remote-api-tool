@@ -104,13 +104,19 @@ async fn watch_loop(
                         // Clone so that the lock of `client_rx` is not held across `.await`.
                         let client = client_rx.borrow().clone();
                         match client {
-                            None => {
-                                // do nothing (disconnected)
+                            None => files_tx.send_modify(|files| files.remote = None),
+                            Some(client) => {
+                                match fetch_local_and_remote_files(&dir, &client).await {
+                                    Err(e) => ::tracing::error!("diff failed: {}", e),
+                                    Ok((local, remote)) => {
+                                        print_diff(&diff(&local, &remote));
+                                        files_tx.send_replace(Files {
+                                            local,
+                                            remote: Some(remote),
+                                        });
+                                    }
+                                }
                             }
-                            Some(client) => match fetch_diff(&dir, &client).await {
-                                Err(e) => ::tracing::error!("diff failed: {}", e),
-                                Ok(diff) => print_diff(&diff),
-                            },
                         }
                     }
                 }
@@ -1089,11 +1095,12 @@ mod tests {
     async fn test_watch_loop_shows_diff_when_connected() -> ::anyhow::Result<()> {
         use self::api_client::test_support::*;
         let (_temp_dir, dir) = canonical_temp_dir()?;
+        std::fs::write(dir.join("a.js"), "A")?;
         let (client, mut server_rx, server_tx) = connect();
         let (_tx, rx) = ::tokio::sync::broadcast::channel(1);
         let (client_tx, client_rx) = ::tokio::sync::watch::channel(None);
         let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(1);
-        let (files_tx, _files_rx) = ::tokio::sync::watch::channel(Files::default());
+        let (files_tx, mut files_rx) = ::tokio::sync::watch::channel(Files::default());
         let handle = ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, files_tx, false));
         client_tx.send(Some(std::sync::Arc::new(client)))?;
         // Time out so that the test fails instead of hanging if no request comes.
@@ -1105,8 +1112,36 @@ mod tests {
         assert_eq!(request["method"], "getAllFiles");
         send_response(
             &server_tx,
-            ::serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": []}),
+            ::serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "result": [{"filename": "b.js", "content": "B"}],
+            }),
         )?;
+        // The fetched files are sent.
+        ::tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            files_rx.wait_for(|files| files.remote.is_some()),
+        )
+        .await??;
+        {
+            let files = files_rx.borrow_and_update();
+            assert_eq!(
+                files.local,
+                BTreeMap::from([("a.js".to_string(), "A".to_string())])
+            );
+            assert_eq!(
+                files.remote,
+                Some(BTreeMap::from([("b.js".to_string(), "B".to_string())]))
+            );
+        }
+        // The remote files are cleared when disconnected.
+        client_tx.send(None)?;
+        ::tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            files_rx.wait_for(|files| files.remote.is_none()),
+        )
+        .await??;
         drop(command_tx);
         handle.await?;
         // No more requests.
