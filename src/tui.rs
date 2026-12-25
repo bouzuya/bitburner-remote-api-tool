@@ -113,11 +113,26 @@ fn draw(
     auto_push: bool,
     connected: bool,
 ) {
-    let [logs_area, help_area] = ::ratatui::layout::Layout::vertical([
-        ::ratatui::layout::Constraint::Min(0),
+    // Files on the top (local on the left, remote on the right), logs below them.
+    let [files_area, logs_area, help_area] = ::ratatui::layout::Layout::vertical([
+        ::ratatui::layout::Constraint::Fill(1),
+        ::ratatui::layout::Constraint::Fill(1),
         ::ratatui::layout::Constraint::Length(1),
     ])
     .areas(frame.area());
+    let [local_area, remote_area] = ::ratatui::layout::Layout::horizontal([
+        ::ratatui::layout::Constraint::Fill(1),
+        ::ratatui::layout::Constraint::Fill(1),
+    ])
+    .areas(files_area);
+    frame.render_widget(
+        ::ratatui::widgets::Block::bordered().title("local"),
+        local_area,
+    );
+    frame.render_widget(
+        ::ratatui::widgets::Block::bordered().title("remote"),
+        remote_area,
+    );
     let block = ::ratatui::widgets::Block::bordered().title("logs");
     // Show the latest lines that fit.
     let height = usize::from(block.inner(logs_area).height);
@@ -228,7 +243,7 @@ mod tests {
 
     #[test]
     fn test_draw() -> ::anyhow::Result<()> {
-        let mut terminal = ::ratatui::Terminal::new(::ratatui::backend::TestBackend::new(66, 5))?;
+        let mut terminal = ::ratatui::Terminal::new(::ratatui::backend::TestBackend::new(66, 9))?;
         let logs = ["a", "b", "c"]
             .into_iter()
             .map(|it| it.to_string())
@@ -236,6 +251,10 @@ mod tests {
         terminal.draw(|frame| draw(frame, &logs, false, false))?;
         // Only the latest lines that fit are shown.
         terminal.backend().assert_buffer_lines([
+            "┌local──────────────────────────┐┌remote─────────────────────────┐",
+            "│                               ││                               │",
+            "│                               ││                               │",
+            "└───────────────────────────────┘└───────────────────────────────┘",
             "┌logs────────────────────────────────────────────────────────────┐",
             "│b                                                               │",
             "│c                                                               │",
@@ -244,6 +263,10 @@ mod tests {
         ]);
         terminal.draw(|frame| draw(frame, &logs, true, true))?;
         terminal.backend().assert_buffer_lines([
+            "┌local──────────────────────────┐┌remote─────────────────────────┐",
+            "│                               ││                               │",
+            "│                               ││                               │",
+            "└───────────────────────────────┘└───────────────────────────────┘",
             "┌logs────────────────────────────────────────────────────────────┐",
             "│b                                                               │",
             "│c                                                               │",
