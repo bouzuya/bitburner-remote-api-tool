@@ -129,10 +129,14 @@ async fn watch_loop(
                     let client = client_rx.borrow().clone();
                     match client {
                         None => ::tracing::warn!("download skipped (not connected)"),
-                        Some(client) => match download(&dir, &client).await {
-                            Err(e) => ::tracing::error!("download failed: {}", e),
-                            Ok(()) => ::tracing::info!("download done"),
-                        },
+                        Some(client) => {
+                            match download(&dir, &client).await {
+                                Err(e) => ::tracing::error!("download failed: {}", e),
+                                Ok(()) => ::tracing::info!("download done"),
+                            }
+                            // Some files may be written even if it failed.
+                            send_files(&dir, &client, &files_tx).await;
+                        }
                     }
                     continue;
                 }
@@ -165,10 +169,14 @@ async fn watch_loop(
                     let client = client_rx.borrow().clone();
                     match client {
                         None => ::tracing::warn!("upload skipped (not connected)"),
-                        Some(client) => match upload(&dir, &client).await {
-                            Err(e) => ::tracing::error!("upload failed: {}", e),
-                            Ok(()) => ::tracing::info!("upload done"),
-                        },
+                        Some(client) => {
+                            match upload(&dir, &client).await {
+                                Err(e) => ::tracing::error!("upload failed: {}", e),
+                                Ok(()) => ::tracing::info!("upload done"),
+                            }
+                            // Some files may be pushed even if it failed.
+                            send_files(&dir, &client, &files_tx).await;
+                        }
                     }
                     continue;
                 }
@@ -236,6 +244,23 @@ async fn fetch_local_and_remote_files(
         .into_iter()
         .collect::<BTreeMap<String, String>>();
     Ok((local_files, remote_files))
+}
+
+/// Reads the files in `dir`, fetches the files on the remote, and sends them to `files_tx`.
+async fn send_files(
+    dir: &std::path::Path,
+    client: &ApiClient,
+    files_tx: &::tokio::sync::watch::Sender<Files>,
+) {
+    match fetch_local_and_remote_files(dir, client).await {
+        Err(e) => ::tracing::error!("fetching files failed: {}", e),
+        Ok((local, remote)) => {
+            files_tx.send_replace(Files {
+                local,
+                remote: Some(remote),
+            });
+        }
+    }
 }
 
 /// Compares the files in `dir` with the files on the remote.
@@ -1172,10 +1197,14 @@ mod tests {
 
     /// Runs `watch_loop` connected to an in-memory server, sends `command`, and stops it.
     ///
-    /// Returns the requests the server received. Requests to `getAllFiles` are answered with no files.
+    /// Returns the requests the server received and the receiver of the files sent by `watch_loop`.
+    /// Requests to `getAllFiles` are answered with no files.
     async fn run_watch_loop_with_command(
         command: Command,
-    ) -> ::anyhow::Result<Vec<::serde_json::Value>> {
+    ) -> ::anyhow::Result<(
+        Vec<::serde_json::Value>,
+        ::tokio::sync::watch::Receiver<Files>,
+    )> {
         use self::api_client::test_support::*;
         let (_temp_dir, dir) = canonical_temp_dir()?;
         let (client, mut server_rx, server_tx) = connect();
@@ -1183,7 +1212,7 @@ mod tests {
         let (client_tx, client_rx) =
             ::tokio::sync::watch::channel(Some(std::sync::Arc::new(client)));
         let (command_tx, command_rx) = ::tokio::sync::mpsc::channel(1);
-        let (files_tx, _files_rx) = ::tokio::sync::watch::channel(Files::default());
+        let (files_tx, files_rx) = ::tokio::sync::watch::channel(Files::default());
         let handle = ::tokio::spawn(watch_loop(dir, rx, client_rx, command_rx, files_tx, false));
         command_tx.send(command).await?;
         // `watch_loop` stops after handling `command`, and then the client is dropped.
@@ -1207,12 +1236,12 @@ mod tests {
             requests.push(request);
         }
         handle.await?;
-        Ok(requests)
+        Ok((requests, files_rx))
     }
 
     #[tokio::test]
     async fn test_watch_loop_shows_diff_when_auto_push_turned_on() -> ::anyhow::Result<()> {
-        let requests = run_watch_loop_with_command(Command::SetAutoPush(true)).await?;
+        let (requests, _) = run_watch_loop_with_command(Command::SetAutoPush(true)).await?;
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["method"], "getAllFiles");
         Ok(())
@@ -1221,25 +1250,31 @@ mod tests {
     #[tokio::test]
     async fn test_watch_loop_download() -> ::anyhow::Result<()> {
         // The details of downloading are tested in `test_download`.
-        let requests = run_watch_loop_with_command(Command::Download).await?;
-        assert_eq!(requests.len(), 1);
+        let (requests, files_rx) = run_watch_loop_with_command(Command::Download).await?;
+        assert_eq!(requests.len(), 2);
         assert_eq!(requests[0]["method"], "getAllFiles");
+        // The files are fetched again after downloading.
+        assert_eq!(requests[1]["method"], "getAllFiles");
+        assert_eq!(files_rx.borrow().remote, Some(BTreeMap::new()));
         Ok(())
     }
 
     #[tokio::test]
     async fn test_watch_loop_upload() -> ::anyhow::Result<()> {
         // The details of uploading are tested in `test_upload`.
-        let requests = run_watch_loop_with_command(Command::Upload).await?;
-        assert_eq!(requests.len(), 1);
+        let (requests, files_rx) = run_watch_loop_with_command(Command::Upload).await?;
+        assert_eq!(requests.len(), 2);
         assert_eq!(requests[0]["method"], "getAllFiles");
+        // The files are fetched again after uploading.
+        assert_eq!(requests[1]["method"], "getAllFiles");
+        assert_eq!(files_rx.borrow().remote, Some(BTreeMap::new()));
         Ok(())
     }
 
     #[tokio::test]
     async fn test_watch_loop_does_not_show_diff_when_auto_push_turned_off() -> ::anyhow::Result<()>
     {
-        let requests = run_watch_loop_with_command(Command::SetAutoPush(false)).await?;
+        let (requests, _) = run_watch_loop_with_command(Command::SetAutoPush(false)).await?;
         assert_eq!(requests, Vec::<::serde_json::Value>::new());
         Ok(())
     }
